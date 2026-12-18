@@ -10,6 +10,9 @@ import threading
 import random
 import re
 import html
+import base64
+import io
+import math
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import parse_qsl
 
@@ -371,6 +374,126 @@ def make_captcha_svg(text):
     parts.append("</svg>")
 
     return "".join(parts)
+
+
+# Classic genuine-style PNG CAPTCHA (style A, picked Dec 18):
+# light background, distorted multi-colour letters, noise dots,
+# crossing lines, slight warp. Rendered server-side with Pillow.
+# If Pillow is unavailable the SVG above remains the fallback, so
+# the challenge endpoint never breaks.
+
+CAPTCHA_FONT_PATHS = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+)
+
+CAPTCHA_LETTER_COLORS = (
+    (30, 40, 60),
+    (20, 60, 110),
+    (120, 35, 35),
+    (25, 90, 50),
+    (90, 45, 120),
+)
+
+
+def _captcha_font(size):
+    from PIL import ImageFont
+
+    paths = [p for p in CAPTCHA_FONT_PATHS if os.path.exists(p)]
+    if paths:
+        return ImageFont.truetype(secrets.choice(paths), size)
+    # Pillow >= 10.1 ships a scalable default font; older Pillow
+    # falls back to the small bitmap font (still readable, uglier).
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def make_captcha_png(text):
+    """Return PNG bytes for the captcha text, or None if Pillow
+    is unavailable/fails (caller falls back to SVG)."""
+    try:
+        from PIL import Image, ImageDraw, ImageFilter
+    except Exception:
+        return None
+
+    try:
+        width, height = 560, 180
+        img = Image.new("RGB", (width, height), (245, 246, 248))
+        draw = ImageDraw.Draw(img)
+
+        # Noise dots
+        for _ in range(1400):
+            shade = 150 + secrets.randbelow(60)
+            draw.point(
+                (secrets.randbelow(width), secrets.randbelow(height)),
+                fill=(shade, shade, shade),
+            )
+
+        # Distorted letters, one layer each so they can rotate
+        x = 42
+        for char in text:
+            size = 78 + secrets.randbelow(14)
+            layer = Image.new("RGBA", (110, 130), (0, 0, 0, 0))
+            layer_draw = ImageDraw.Draw(layer)
+            layer_draw.text(
+                (10, 10),
+                char,
+                font=_captcha_font(size),
+                fill=secrets.choice(CAPTCHA_LETTER_COLORS) + (255,),
+            )
+            layer = layer.rotate(
+                secrets.randbelow(41) - 20,
+                expand=True,
+                resample=Image.BICUBIC,
+            )
+            img.paste(layer, (x, 18 + secrets.randbelow(22)), layer)
+            x += 96
+
+        # Crossing lines over the letters
+        draw = ImageDraw.Draw(img)
+        for _ in range(5):
+            points = [
+                (secrets.randbelow(width), secrets.randbelow(height))
+                for _ in range(4)
+            ]
+            shade = 120 + secrets.randbelow(70)
+            draw.line(points, fill=(shade, shade, shade), width=2)
+
+        # Slight sine warp, like classic captchas
+        warped = Image.new("RGB", (width, height), (245, 246, 248))
+        src = img.load()
+        dst = warped.load()
+        for yy in range(height):
+            for xx in range(width):
+                sx = xx + int(3 * math.sin(yy / 14.0))
+                sy = yy + int(3 * math.cos(xx / 18.0))
+                sx = max(0, min(width - 1, sx))
+                sy = max(0, min(height - 1, sy))
+                dst[xx, yy] = src[sx, sy]
+
+        warped = warped.filter(ImageFilter.GaussianBlur(0.6))
+        # Palette-quantize: ~54KB -> ~18KB, matters on slow
+        # networks (auto-bot fetches a challenge every cycle).
+        warped = warped.quantize(colors=64)
+        buffer = io.BytesIO()
+        warped.save(buffer, format="PNG", optimize=True)
+        return buffer.getvalue()
+
+    except Exception as exc:
+        print("CAPTCHA PNG ERROR:", repr(exc), flush=True)
+        return None
+
+
+def make_captcha_image_data_uri(text):
+    png = make_captcha_png(text)
+    if not png:
+        return None
+    return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
 
 
 # =========================================================
@@ -744,6 +867,9 @@ def mini_app_challenge():
     return jsonify({
         "ok": True,
         "challenge_id": challenge_id,
+        # New frontend renders the PNG; captcha_svg stays for
+        # older cached frontends until they refresh.
+        "captcha_image": make_captcha_image_data_uri(captcha_text),
         "captcha_svg": make_captcha_svg(captcha_text),
         "instruction":
             "Enter the 5 characters shown in the CAPTCHA.",

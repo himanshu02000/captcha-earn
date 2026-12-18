@@ -1,4 +1,12 @@
-python-telegram-bot==21.11
-Flask==3.1.3
-supabase==2.32.0
-Flask-Cors==5.0.0
+# Captcha Earn India backend (Render)
+# NOTE: no requirements.txt existed in this folder before Dec 18.
+# If Render's Build Command already installs packages another way,
+# point it at this file (pip install -r requirements.txt) so
+# Pillow (genuine PNG captcha) is present. bot.py falls back to
+# the old SVG captcha if Pillow is missing, so nothing breaks
+# either way -- but the new captcha look needs Pillow.
+Flask>=3.0,<4.0
+flask-cors>=4.0,<6.0
+supabase>=2.0,<3.0
+python-telegram-bot>=21.0,<23.0
+Pillow>=10.1,<12.0

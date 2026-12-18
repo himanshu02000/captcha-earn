@@ -697,6 +697,17 @@ function makeDemoCaptcha() {
   return text;
 }
 
+// Server now sends a genuine-style PNG captcha (captcha_image);
+// older backends send captcha_svg. Support both.
+function captchaImageSrc(result) {
+  if (result && result.captcha_image) return result.captcha_image;
+  if (result && result.captcha_svg) {
+    return "data:image/svg+xml;charset=utf-8," +
+      encodeURIComponent(result.captcha_svg);
+  }
+  return "";
+}
+
 function loadDemoChallenge() {
   demoChallengeText = makeDemoCaptcha();
   challengeId = "demo-" + Date.now();
@@ -741,8 +752,7 @@ async function loadChallenge() {
     const result = await apiRequest("/api/challenge", {});
     challengeId = result.challenge_id;
 
-    captchaImage.src = "data:image/svg+xml;charset=utf-8," +
-      encodeURIComponent(result.captcha_svg);
+    captchaImage.src = captchaImageSrc(result);
 
     setBalance(result.balance);
     submitButton.disabled = false;
@@ -1099,8 +1109,7 @@ async function runAutoBotLoop(token) {
     if (token !== autoRunToken || !autoBotRunning) return;
     if (autoSessionExpired()) break;
 
-    autoCaptchaImage.src = "data:image/svg+xml;charset=utf-8," +
-      encodeURIComponent(challenge.captcha_svg);
+    autoCaptchaImage.src = captchaImageSrc(challenge);
 
     if (typeof challenge.balance !== "undefined") {
       setBalance(challenge.balance);
