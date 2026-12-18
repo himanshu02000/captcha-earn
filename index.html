@@ -78,25 +78,49 @@
     .method-btn, .network-btn { flex: 1; width: auto; margin-top: 0; padding: 12px 4px; border-radius: 12px; background: rgba(23,105,211,.08); border: 1px solid rgba(23,105,211,.35); color: #1769d3; font-size: 14px; font-weight: 700; }
     .method-btn.active, .network-btn.active { background: linear-gradient(135deg, #1769d3, #2c7be5); border-color: transparent; color: #fff; }
     .method-note { font-size: 13px; color: #6B7C93; margin-top: 8px; line-height: 1.45; }
-    /* ---- subtle motion: lively but calm ---- */
-    @keyframes fadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
-    @keyframes pop { 0% { transform: scale(1); } 40% { transform: scale(1.07); } 100% { transform: scale(1); } }
+    /* ---- friendly motion: lively but calm, transform/opacity only ---- */
+    @keyframes fadeUp { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
+    @keyframes pop { 0% { transform: scale(1); } 40% { transform: scale(1.12); } 100% { transform: scale(1); } }
     @keyframes softPulse { 0%, 100% { opacity: 1; } 50% { opacity: .6; } }
-    .hero-card { animation: fadeUp .45s ease both; }
-    .trust { animation: fadeUp .45s ease .05s both; }
-    .card, .fairplay-strip, footer { animation: fadeUp .45s ease .1s both; }
+    @keyframes coinFloat { 0% { opacity: 0; transform: translate(-50%, 6px) scale(.8); } 18% { opacity: 1; transform: translate(-50%, 0) scale(1.08); } 100% { opacity: 0; transform: translate(-50%, -52px) scale(1); } }
+    @keyframes rippleOut { from { transform: translate(-50%, -50%) scale(0); opacity: .55; } to { transform: translate(-50%, -50%) scale(1); opacity: 0; } }
+    @keyframes captchaIn { from { opacity: 0; transform: perspective(600px) rotateX(14deg) translateY(6px); } to { opacity: 1; transform: perspective(600px) rotateX(0) translateY(0); } }
+    @keyframes shakeX { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-7px); } 40% { transform: translateX(7px); } 60% { transform: translateX(-5px); } 80% { transform: translateX(5px); } }
+    @keyframes correctFlash { 0% { box-shadow: 0 0 0 0 rgba(25,135,84,.55); } 100% { box-shadow: 0 0 0 14px rgba(25,135,84,0); } }
+    @keyframes checkPop { 0% { opacity: 0; transform: translate(-50%, -50%) scale(.4); } 35% { opacity: 1; transform: translate(-50%, -50%) scale(1.15); } 100% { opacity: 0; transform: translate(-50%, -50%) scale(1); } }
+    @keyframes msgIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+    @keyframes celebratePop { 0% { transform: scale(1); } 35% { transform: scale(1.09) rotate(-1deg); } 65% { transform: scale(1.04) rotate(1deg); } 100% { transform: scale(1); } }
+    /* Card entrance (JS adds .motion-on + .reveal; no-JS stays visible) */
+    .motion-on .reveal { opacity: 0; }
+    .motion-on .reveal.in-view { animation: fadeUp .5s ease both; }
     .hero-balance span:first-child { display: inline-block; }
-    .hero-balance span:first-child.pop { animation: pop .25s ease; }
+    .hero-balance span:first-child.pop, #top-balance.pop { display: inline-block; animation: pop .35s ease; }
     .live-label { animation: softPulse 2.2s ease-in-out infinite; }
-    button { transition: transform .12s ease, filter .15s ease; }
+    button { position: relative; overflow: hidden; transition: transform .12s ease, filter .15s ease; -webkit-tap-highlight-color: transparent; }
     button:hover { filter: brightness(1.06); }
     button:active { transform: scale(.97); }
+    .refresh { transition: transform .12s ease, opacity .15s ease; -webkit-tap-highlight-color: transparent; }
+    .refresh:active { transform: scale(.96); }
+    .ripple { position: absolute; width: 220px; height: 220px; border-radius: 50%; background: rgba(255,255,255,.45); pointer-events: none; animation: rippleOut .55s ease-out forwards; }
+    button.secondary .ripple, .lang-button .ripple, .lang-option .ripple, .method-btn .ripple, .network-btn .ripple { background: rgba(23,105,211,.22); }
     .method-btn, .network-btn { transition: background .15s ease, color .15s ease, transform .12s ease; }
+    .coin-float { position: fixed; z-index: 90; pointer-events: none; font-size: 19px; font-weight: 900; color: #198754; text-shadow: 0 1px 0 #fff, 0 2px 8px rgba(255,255,255,.9); animation: coinFloat 1.1s ease-out forwards; white-space: nowrap; }
+    #auto-session-coins { display: inline-block; }
+    #auto-session-coins.pop { animation: pop .3s ease; color: #198754; }
+    .captcha-box { position: relative; }
+    #captcha-image.captcha-in, #auto-captcha-image.captcha-in { animation: captchaIn .38s ease both; }
+    .shake { animation: shakeX .4s ease; }
+    .captcha-box.correct-flash { border-color: #198754; animation: correctFlash .7s ease-out; }
+    .captcha-box.correct-flash::after { content: "✓"; position: absolute; top: 50%; inset-inline-start: 50%; width: 54px; height: 54px; margin: -27px 0 0 -27px; border-radius: 50%; background: rgba(25,135,84,.92); color: #fff; font-size: 32px; font-weight: 900; display: grid; place-items: center; pointer-events: none; animation: checkPop .75s ease both; }
+    [dir="rtl"] .captcha-box.correct-flash::after { margin: -27px -27px 0 0; }
+    .celebrate { animation: celebratePop .55s ease; }
+    .msg-in { animation: msgIn .3s ease both; }
     .header-actions { display: flex; align-items: center; gap: 8px; }
     .lang-button { width: auto; margin-top: 0; padding: 8px 11px; border-radius: 999px; background: #fff; border: 1px solid rgba(23,105,211,.35); color: #1769d3; font-size: 13px; font-weight: 700; white-space: nowrap; }
-    .lang-modal { position: fixed; inset: 0; z-index: 50; display: none; align-items: flex-end; justify-content: center; background: rgba(15,36,64,.45); }
-    .lang-modal.open { display: flex; }
-    .lang-panel { background: #fff; width: 100%; max-width: 520px; max-height: 82vh; overflow: auto; border-radius: 20px 20px 0 0; padding: 18px; }
+    .lang-modal { position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-end; justify-content: center; background: rgba(15,36,64,.45); opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .28s ease, visibility .28s; }
+    .lang-modal.open { opacity: 1; visibility: visible; pointer-events: auto; }
+    .lang-panel { background: #fff; width: 100%; max-width: 520px; max-height: 82vh; overflow: auto; border-radius: 20px 20px 0 0; padding: 18px; transform: translateY(105%); transition: transform .32s cubic-bezier(.22,.9,.3,1); }
+    .lang-modal.open .lang-panel { transform: translateY(0); }
     .lang-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
     .lang-panel-head h2 { margin: 0; font-size: 17px; }
     .lang-close { width: auto; margin-top: 0; padding: 6px 12px; border-radius: 999px; background: rgba(23,105,211,.08); color: #1769d3; font-size: 16px; }
@@ -290,13 +314,45 @@ function t(key, vars) {
 
 // Dynamic messages remember their key so a language switch re-renders them.
 const dynamicMessages = new Map();
+// ---------- Friendly motion helpers (transform/opacity only) ----------
+const reducedMotion = !!(window.matchMedia &&
+  window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+function retriggerMotion(element, className) {
+  if (!element) return;
+  element.classList.remove(className);
+  void element.offsetWidth;
+  element.classList.add(className);
+}
+function floatText(text, anchorElement, xOffset) {
+  if (reducedMotion || !anchorElement) return;
+  const rect = anchorElement.getBoundingClientRect();
+  const el = document.createElement("div");
+  el.className = "coin-float";
+  el.textContent = text;
+  el.style.left = (rect.left + rect.width / 2 + (xOffset || 0)) + "px";
+  el.style.top = Math.max(8, rect.top - 6) + "px";
+  document.body.appendChild(el);
+  setTimeout(function () { el.remove(); }, 1150);
+}
+function formatCoinDelta(delta) {
+  const rounded = Math.round(delta * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2);
+}
+function animateMessage(element) {
+  const text = element.textContent;
+  if (!text || element._motionText === text) return;
+  element._motionText = text;
+  retriggerMotion(element, "msg-in");
+}
 function setMsg(element, key, vars) {
   dynamicMessages.set(element, { key: key, vars: vars || null });
   element.textContent = key ? t(key, vars) : "";
+  animateMessage(element);
 }
 function setRawMsg(element, text) {
   dynamicMessages.delete(element);
   element.textContent = text;
+  animateMessage(element);
 }
 let welcomeState = { key: "connecting_account", vars: null };
 
@@ -534,13 +590,44 @@ async function apiRequest(endpoint, data = {}) {
   return result;
 }
 
-function setBalance(value) {
+let currentBalance = 0;
+let displayedBalance = null;
+let balanceAnimFrame = null;
+function setBalance(value, anchorElement) {
   const numericValue = Number(value) || 0;
-  balanceElement.textContent = numericValue;
-  // Tiny pop on the balance number so earning feels alive.
-  balanceElement.classList.remove("pop");
-  void balanceElement.offsetWidth;
-  balanceElement.classList.add("pop");
+  const previous = displayedBalance;
+  currentBalance = numericValue;
+  displayedBalance = numericValue;
+  const delta = previous === null ? 0 : numericValue - previous;
+  if (delta > 0 && !reducedMotion) {
+    // Count up smoothly, pulse the balance, float the earned coins.
+    const decimals = Number.isInteger(numericValue) ? 0 : 2;
+    const startedAt = performance.now();
+    const duration = 500;
+    if (balanceAnimFrame) cancelAnimationFrame(balanceAnimFrame);
+    const step = function (now) {
+      const progress = Math.min(1, (now - startedAt) / duration);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const shown = previous + delta * eased;
+      balanceElement.textContent =
+        decimals ? shown.toFixed(decimals) : String(Math.round(shown));
+      if (progress < 1) {
+        balanceAnimFrame = requestAnimationFrame(step);
+      } else {
+        balanceElement.textContent = numericValue;
+        balanceAnimFrame = null;
+      }
+    };
+    balanceAnimFrame = requestAnimationFrame(step);
+    retriggerMotion(balanceElement, "pop");
+    retriggerMotion(topBalanceElement, "pop");
+    floatText("+" + formatCoinDelta(delta) + " 🪙",
+      anchorElement || balanceElement);
+  } else {
+    if (balanceAnimFrame) cancelAnimationFrame(balanceAnimFrame);
+    balanceAnimFrame = null;
+    balanceElement.textContent = numericValue;
+  }
   // Header pill shows the dollar value, like the mockup.
   topBalanceElement.textContent = "$" + (numericValue / COINS_PER_USD).toFixed(2);
 
@@ -608,7 +695,7 @@ function updatePayoutMethodUI() {
     payoutMethodNote.textContent = t("bsc_note");
   }
 
-  updateWithdrawProgress(Number(balanceElement.textContent) || 0);
+  updateWithdrawProgress(currentBalance || 0);
   updateWithdrawalEstimate();
 }
 
@@ -676,14 +763,14 @@ function setBusy(value) {
   newButton.style.opacity = value ? "0.55" : "1";
 }
 
-async function refreshBalance() {
+async function refreshBalance(anchorElement) {
   if (demoMode) {
-    setBalance(demoBalance);
+    setBalance(demoBalance, anchorElement);
     return Number(demoBalance);
   }
 
   const result = await apiRequest("/api/session", {});
-  setBalance(result.balance);
+  setBalance(result.balance, anchorElement);
   return Number(result.balance);
 }
 
@@ -699,6 +786,19 @@ function makeDemoCaptcha() {
 
 // Server now sends a genuine-style PNG captcha (captcha_image);
 // older backends send captcha_svg. Support both.
+function setCaptchaImage(imageElement, src) {
+  imageElement.src = src;
+  retriggerMotion(imageElement, "captcha-in");
+}
+function flashCaptchaCorrect() {
+  const box = captchaImage.closest(".captcha-box");
+  if (box) retriggerMotion(box, "correct-flash");
+}
+function shakeCaptcha() {
+  retriggerMotion(answerInput, "shake");
+  const box = captchaImage.closest(".captcha-box");
+  if (box) retriggerMotion(box, "shake");
+}
 function captchaImageSrc(result) {
   if (result && result.captcha_image) return result.captcha_image;
   if (result && result.captcha_svg) {
@@ -714,8 +814,8 @@ function loadDemoChallenge() {
   setMsg(messageElement, null);
   answerInput.value = "";
 
-  captchaImage.src = "data:image/svg+xml;charset=utf-8," +
-    encodeURIComponent(buildCaptchaSvg(demoChallengeText));
+  setCaptchaImage(captchaImage, "data:image/svg+xml;charset=utf-8," +
+    encodeURIComponent(buildCaptchaSvg(demoChallengeText)));
 
   submitButton.disabled = false;
   setBalance(demoBalance);
@@ -752,7 +852,7 @@ async function loadChallenge() {
     const result = await apiRequest("/api/challenge", {});
     challengeId = result.challenge_id;
 
-    captchaImage.src = captchaImageSrc(result);
+    setCaptchaImage(captchaImage, captchaImageSrc(result));
 
     setBalance(result.balance);
     submitButton.disabled = false;
@@ -770,6 +870,7 @@ async function checkAnswer() {
 
   if (value.length !== 5) {
     setMsg(messageElement, "enter_all_5");
+    shakeCaptcha();
     return;
   }
 
@@ -780,7 +881,8 @@ async function checkAnswer() {
     try {
       if (value === demoChallengeText) {
         demoBalance += 1;
-        setBalance(demoBalance);
+        flashCaptchaCorrect();
+        setBalance(demoBalance, messageElement);
         setMsg(messageElement, "demo_correct");
         challengeId = null;
         demoChallengeText = "";
@@ -790,6 +892,7 @@ async function checkAnswer() {
         setMsg(adMessage, "demo_no_ad_credit");
       } else {
         setMsg(messageElement, "incorrect");
+        shakeCaptcha();
       }
     } finally {
       setBusy(false);
@@ -808,7 +911,9 @@ async function checkAnswer() {
       answer: value
     });
 
-    setBalance(result.balance);
+    setBalance(result.balance, messageElement);
+    if (result.correct === true) flashCaptchaCorrect();
+    if (result.correct === false) shakeCaptcha();
     if (result.message) { setRawMsg(messageElement, result.message); } else { setMsg(messageElement, "captcha_completed"); }
     shouldShowAd = result.correct === true;
     challengeId = null;
@@ -870,7 +975,7 @@ setMsg(adMessage, claimSolve ? "ad_not_loaded_waiting" : "ad_not_loaded_no_bonus
       if (claimSolve) {
         try {
           const claim = await apiRequest("/api/claim-solve", {});
-          setBalance(claim.balance);
+          setBalance(claim.balance, messageElement);
           setMsg(adMessage, "ad_completed_coin");
           setMsg(messageElement, "correct_coin");
         } catch (claimError) {
@@ -879,7 +984,7 @@ setMsg(adMessage, claimSolve ? "ad_not_loaded_waiting" : "ad_not_loaded_no_bonus
       } else {
         try {
           const reward = await apiRequest("/api/ad-reward", {});
-          setBalance(reward.balance);
+          setBalance(reward.balance, adMessage);
           setMsg(adMessage, "ad_completed_bonus");
         } catch (rewardError) {
           setMsg(adMessage, "ad_completed_reward_save_error", { error: rewardError.message });
@@ -899,7 +1004,7 @@ setMsg(adMessage, claimSolve ? "no_ad_shown_kept" : "no_ad_shown_no_bonus");
 function updateWithdrawalEstimate() {
   const rawCoins = withdrawCoins.value.trim();
   const coins = Number(rawCoins);
-  const balance = Number(balanceElement.textContent);
+  const balance = currentBalance;
 
   if (!rawCoins || !Number.isFinite(coins) || coins <= 0) {
     setMsg(withdrawEstimate, "estimate_rate", {
@@ -932,7 +1037,7 @@ async function submitWithdrawal(event) {
   const rawCoins = withdrawCoins.value.trim();
   const coins = Number(rawCoins);
   const details = payoutDetailsInput.value.trim();
-  const balance = Number(balanceElement.textContent);
+  const balance = currentBalance;
 
   if (!/^\d+$/.test(rawCoins) || !Number.isSafeInteger(coins)) {
     setMsg(withdrawMessage, "valid_whole");
@@ -1109,7 +1214,7 @@ async function runAutoBotLoop(token) {
     if (token !== autoRunToken || !autoBotRunning) return;
     if (autoSessionExpired()) break;
 
-    autoCaptchaImage.src = captchaImageSrc(challenge);
+    setCaptchaImage(autoCaptchaImage, captchaImageSrc(challenge));
 
     if (typeof challenge.balance !== "undefined") {
       setBalance(challenge.balance);
@@ -1144,9 +1249,10 @@ async function runAutoBotLoop(token) {
         challenge_id: challenge.challenge_id
       });
 
-      setBalance(result.balance);
+      setBalance(result.balance, autoSessionCoinsEl);
       autoSessionCoins += 1;
       autoSessionCoinsEl.textContent = autoSessionCoins;
+      retriggerMotion(autoSessionCoinsEl, "pop");
       setMsg(autoStatus, "auto_solved");
     } catch (error) {
       setMsg(autoStatus, "solve_failed", { error: error.message });
@@ -1165,8 +1271,8 @@ async function runAutoBotLoop(token) {
 // Demo loop for browsers outside Telegram: same visuals, no coins.
 async function runDemoBotLoop(token) {
   while (autoBotRunning && token === autoRunToken) {
-    autoCaptchaImage.src = "data:image/svg+xml;charset=utf-8," +
-      encodeURIComponent(buildCaptchaSvg(makeDemoCaptcha()));
+    setCaptchaImage(autoCaptchaImage, "data:image/svg+xml;charset=utf-8," +
+      encodeURIComponent(buildCaptchaSvg(makeDemoCaptcha())));
 
     setMsg(autoStatus, "demo_bot_solving");
 
@@ -1239,6 +1345,10 @@ function stopAutoBot(messageKey, messageVars) {
 
 function finishAutoSession() {
   const earned = autoSessionCoins;
+  if (earned > 0) {
+    retriggerMotion(autoSessionCoinsEl, "celebrate");
+    floatText("⭐", autoSessionCoinsEl, 34);
+  }
   stopAutoBot("session_complete", {
     earned: earned, coin_word: t(earned === 1 ? "coin" : "coins")
   });
@@ -1355,8 +1465,47 @@ async function startApp() {
   refreshWithdrawProgress();
 }
 
+function initMotion() {
+  // Staggered card entrance: below-fold cards animate when scrolled
+  // into view, once. Without IntersectionObserver everything shows.
+  const revealEls = document.querySelectorAll(
+    ".hero-card, .trust, .fairplay-strip, .card, footer");
+  if (!reducedMotion && "IntersectionObserver" in window) {
+    document.documentElement.classList.add("motion-on");
+    const observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) {
+          entry.target.classList.add("in-view");
+          observer.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.08 });
+    revealEls.forEach(function (el, index) {
+      el.classList.add("reveal");
+      el.style.animationDelay = (index % 6) * 60 + "ms";
+      observer.observe(el);
+    });
+  }
+  // Ripple on every button press (press scale is pure CSS).
+  if (!reducedMotion) {
+    document.querySelectorAll("button").forEach(function (button) {
+      button.addEventListener("pointerdown", function (event) {
+        if (button.disabled) return;
+        const rect = button.getBoundingClientRect();
+        const ripple = document.createElement("span");
+        ripple.className = "ripple";
+        ripple.style.left = (event.clientX - rect.left) + "px";
+        ripple.style.top = (event.clientY - rect.top) + "px";
+        button.appendChild(ripple);
+        setTimeout(function () { ripple.remove(); }, 580);
+      });
+    });
+  }
+}
+
 initLanguagePicker();
 applyLanguage(currentLang);
+initMotion();
 startApp();
 </script>
 <script src="https://publisher.tagds.net/sdk/v1/tagds.js"></script>
