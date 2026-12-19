@@ -10,6 +10,36 @@
        works even on networks that block telegram.org. Official Telegram
        script, self-hosted. -->
   <script src="./telegram-web-app.js"></script>
+  <script>
+    // Theme: saved user choice wins; else follow Telegram; else light.
+    (function () {
+      function applyTheme(theme) {
+        document.documentElement.setAttribute("data-theme", theme);
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute("content", theme === "dark" ? "#0B1526" : "#1769d3");
+        var btn = document.getElementById("theme-button");
+        if (btn) {
+          btn.textContent = theme === "dark" ? "\u2600\uFE0F" : "\uD83C\uDF19";
+          btn.setAttribute("aria-label", theme === "dark" ? "Light mode" : "Dark mode");
+          btn.setAttribute("aria-pressed", theme === "dark" ? "true" : "false");
+        }
+      }
+      var saved = null;
+      try { saved = localStorage.getItem("captcha-earn-theme"); } catch (e) {}
+      var tgScheme = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.colorScheme;
+      applyTheme(saved === "dark" || saved === "light" ? saved : (tgScheme === "dark" ? "dark" : "light"));
+      document.addEventListener("DOMContentLoaded", function () {
+        applyTheme(document.documentElement.getAttribute("data-theme") || "light");
+        var btn = document.getElementById("theme-button");
+        if (!btn) return;
+        btn.addEventListener("click", function () {
+          var next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+          applyTheme(next);
+          try { localStorage.setItem("captcha-earn-theme", next); } catch (e) {}
+        });
+      });
+    })();
+  </script>
   <script src="https://sad.adsgram.ai/js/sad.min.js"></script>
   <style>
     * { box-sizing: border-box; }
@@ -141,6 +171,56 @@
       .balance-pill { padding: 8px 10px; }
       .hero-balance { font-size: 32px; }
     }
+  
+    .theme-button { width: auto; margin-top: 0; padding: 8px 11px; border-radius: 999px; background: #fff; border: 1px solid rgba(23,105,211,.35); color: #1769d3; font-size: 14px; line-height: 1; }
+    /* ---- dark theme ---- */
+    [data-theme="dark"] body { background: #0B1526; color: #E6EEF8; }
+    [data-theme="dark"] .header { background: rgba(13,27,48,.94); border-bottom-color: #1E3355; box-shadow: 0 2px 12px rgba(0,0,0,.35); }
+    [data-theme="dark"] .brand h1 { color: #E6EEF8; }
+    [data-theme="dark"] .brand p { color: #93A7C0; }
+    [data-theme="dark"] .tagds-banner-wrap { background: #0D1B30; border-bottom-color: #1E3355; }
+    [data-theme="dark"] .balance-pill { background: rgba(44,123,229,.18); border-color: rgba(127,179,245,.45); color: #7FB3F5; }
+    [data-theme="dark"] .balance-pill span { color: #7FB3F5; }
+    [data-theme="dark"] .lang-button, [data-theme="dark"] .theme-button { background: #12233D; border-color: rgba(127,179,245,.45); color: #7FB3F5; }
+    [data-theme="dark"] .online-strip { background: #0C2A1A; border-color: #1E5B38; color: #8FE3B0; }
+    [data-theme="dark"] .welcome { color: #93A7C0; }
+    [data-theme="dark"] .trust div { background: #12233D; border-color: #1E3355; }
+    [data-theme="dark"] .trust b { color: #7FB3F5; }
+    [data-theme="dark"] .trust span { color: #93A7C0; }
+    [data-theme="dark"] .card { background: #101F38; border-color: #1E3355; box-shadow: 0 6px 18px rgba(0,0,0,.35); }
+    [data-theme="dark"] .card h2 { color: #E6EEF8; }
+    [data-theme="dark"] .muted { color: #9DB1C9; }
+    [data-theme="dark"] .coin-icon { background: rgba(44,123,229,.2); }
+    [data-theme="dark"] .shield { background: rgba(44,123,229,.22); }
+    [data-theme="dark"] .captcha-box { background: #0B1526; border-color: #2A4A73; }
+    [data-theme="dark"] input { background: #0D1B30; color: #E6EEF8; border-color: #2A4A73; }
+    [data-theme="dark"] input::placeholder { color: #7C90AB; }
+    [data-theme="dark"] input:focus { border-color: #7FB3F5; box-shadow: 0 0 0 3px rgba(127,179,245,.18); }
+    [data-theme="dark"] button.secondary { background: #12233D; border-color: #2A4A73; color: #7FB3F5; }
+    [data-theme="dark"] .refresh { color: #7FB3F5; }
+    [data-theme="dark"] .reward-strip { background: #0D2440; }
+    [data-theme="dark"] .reward-strip strong { color: #4ADE80; }
+    [data-theme="dark"] .developer-note { border-color: #1E3355; }
+    [data-theme="dark"] footer { color: #7C90AB; }
+    [data-theme="dark"] .demo-captcha { color: #7FB3F5; }
+    [data-theme="dark"] .demo-label { background: #3A2E0A; color: #F5C451; }
+    [data-theme="dark"] .live-label { background: #0C2A1A; color: #4ADE80; }
+    [data-theme="dark"] .progress-track { background: #1E3355; }
+    [data-theme="dark"] .hero-card .progress-track { background: rgba(255,255,255,.28); }
+    [data-theme="dark"] #withdraw-progress-text { color: #E6EEF8; }
+    [data-theme="dark"] .hero-card #withdraw-progress-text { color: rgba(255,255,255,.88); }
+    [data-theme="dark"] .session-strip { background: #0D2440; }
+    [data-theme="dark"] .fairplay-strip { background: #2A1215; border-color: #5B2323; color: #F3B4B4; }
+    [data-theme="dark"] .method-btn, [data-theme="dark"] .network-btn { background: rgba(44,123,229,.15); border-color: rgba(127,179,245,.45); color: #7FB3F5; }
+    [data-theme="dark"] .method-btn.active, [data-theme="dark"] .network-btn.active { background: linear-gradient(135deg, #1769d3, #2c7be5); color: #fff; }
+    [data-theme="dark"] .method-note { color: #9DB1C9; }
+    [data-theme="dark"] .lang-modal { background: rgba(0,0,0,.62); }
+    [data-theme="dark"] .lang-panel { background: #101F38; color: #E6EEF8; }
+    [data-theme="dark"] .lang-close { background: rgba(44,123,229,.18); color: #7FB3F5; }
+    [data-theme="dark"] .lang-option { background: rgba(44,123,229,.12); border-color: #2A4A73; color: #E6EEF8; }
+    [data-theme="dark"] .lang-option.active { background: linear-gradient(135deg, #1769d3, #2c7be5); color: #fff; }
+    [data-theme="dark"] .coin-float { color: #4ADE80; text-shadow: 0 1px 0 #0B1526, 0 2px 8px rgba(0,0,0,.8); }
+    [data-theme="dark"] button.secondary .ripple, [data-theme="dark"] .lang-button .ripple, [data-theme="dark"] .theme-button .ripple, [data-theme="dark"] .lang-option .ripple, [data-theme="dark"] .method-btn .ripple, [data-theme="dark"] .network-btn .ripple { background: rgba(127,179,245,.28); }
   </style>
 </head>
 <body>
@@ -154,6 +234,7 @@
       </div>
     </div>
     <div class="header-actions">
+      <button id="theme-button" class="theme-button" type="button" aria-label="Dark mode" aria-pressed="false">🌙</button>
       <button id="lang-button" class="lang-button" type="button" aria-haspopup="dialog" data-i18n-aria="language" aria-label="Language">🌐 <span id="lang-current">English</span></button>
       <div class="balance-pill">
         <strong><span id="top-balance">—</span></strong>
