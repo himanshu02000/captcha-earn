@@ -665,7 +665,7 @@ async def help_command(
         "4. Request withdrawal when eligible\n\n"
         "Minimum withdrawal: UPI — 100 coins ($0.02) on your first withdrawal, "
         "then 500 coins ($0.10), then 1,000 coins ($0.20). "
-        "PayPal — 25,000 coins ($5.00), for users outside India. "
+        "PayPal — 5,000 coins ($1.00), for users outside India. "
         "USDT — 5,000 coins ($1.00) on BSC, 50,000 coins ($10.00) on Tron."
     )
 
@@ -1687,7 +1687,7 @@ WITHDRAW_LATER_THRESHOLD = 1000
 # Payout methods (Nov 22): UPI keeps the 100/500/1000 ladder.
 # PayPal and USDT are flat minimums (fee-driven, not laddered).
 # $ display only: 50 coins = $0.01 (COINS_PER_USD = 5000 in index.html).
-WITHDRAW_PAYPAL_MINIMUM = 25000   # $5.00
+WITHDRAW_PAYPAL_MINIMUM = 5000   # $1.00
 WITHDRAW_USDT_BSC_MINIMUM = 5000  # $1.00
 WITHDRAW_USDT_TRC20_MINIMUM = 50000  # $10.00
 
@@ -1774,7 +1774,7 @@ def payout_minimum_message(method, network, telegram_id):
 
     if method == "PayPal":
         return (
-            "PayPal withdrawals need at least 25,000 coins ($5.00). "
+            "PayPal withdrawals need at least 5,000 coins ($1.00). "
             "PayPal is for users outside India."
         )
 
