@@ -1596,7 +1596,6 @@ function initMotion() {
 const onlineStrip = document.getElementById("online-strip");
 const onlineStripText = document.getElementById("online-strip-text");
 let onlineNow = null;
-let totalMembers = null;
 let displayedOnlineOthers = null;
 let onlineAnimFrame = null;
 let onlineRefreshBusy = false;
@@ -1631,22 +1630,6 @@ function renderOnlineStrip(animate) {
   }
   const totalOnline = Math.floor(onlineNow);
   onlineStrip.hidden = false;
-
-  if (totalOnline < 10) {
-    if (onlineAnimFrame) cancelAnimationFrame(onlineAnimFrame);
-    onlineAnimFrame = null;
-    displayedOnlineOthers = null;
-    // Exact real member count only; never a round/fake number.
-    if (!Number.isFinite(totalMembers) || totalMembers < 1) {
-      onlineStrip.hidden = true;
-      return;
-    }
-    onlineStripText.textContent = t(
-      "online_fallback_users_earning_daily",
-      { count: formatOnlineNumber(Math.floor(totalMembers)) }
-    );
-    return;
-  }
 
   const targetOthers = totalOnline - 1;
 
@@ -1683,7 +1666,6 @@ async function refreshOnlineStrip() {
   if (onlineRefreshBusy) return;
   if (demoMode || !initData) {
     onlineNow = null;
-    totalMembers = null;
     renderOnlineStrip(false);
     return;
   }
@@ -1695,16 +1677,10 @@ async function refreshOnlineStrip() {
       throw new Error("Invalid online count");
     }
     onlineNow = Math.floor(nextOnline);
-    const nextMembers = Number(result.total_members);
-    totalMembers =
-      Number.isFinite(nextMembers) && nextMembers >= 1
-        ? Math.floor(nextMembers)
-        : null;
     renderOnlineStrip(true);
   } catch (error) {
     // Never replace a failed real count with an estimate.
     onlineNow = null;
-    totalMembers = null;
     displayedOnlineOthers = null;
     renderOnlineStrip(false);
   } finally {
