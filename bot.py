@@ -2086,6 +2086,7 @@ def live_stats():
     touch_activity(telegram_id, persist=True)
     now = time.time()
     online_ids = online_user_ids_memory(now)
+    total_members = None
     try:
         result = supabase.rpc("get_live_stats", {}).execute()
         row = result.data
@@ -2098,14 +2099,41 @@ def live_stats():
                 online_ids.add(int(uid))
             except (TypeError, ValueError):
                 continue
+        try:
+            members = int(row.get("total_members"))
+            if members >= 1:
+                total_members = members
+        except (TypeError, ValueError):
+            total_members = None
     except Exception as exc:
         print("ONLINE NOW RPC ERROR:", repr(exc), flush=True)
         online_ids = _online_stats_fallback(now)
         online_ids |= online_user_ids_memory(now)
+        # Exact member count straight from the users table.
+        try:
+            count_result = (
+                supabase
+                .table("users")
+                .select("telegram_id", count="exact")
+                .execute()
+            )
+            members = int(count_result.count)
+            if members >= 1:
+                total_members = members
+        except Exception as count_exc:
+            print(
+                "TOTAL MEMBERS COUNT ERROR:",
+                repr(count_exc),
+                flush=True,
+            )
+            total_members = None
 
     # The authenticated caller is active now by definition.
     online_ids.add(telegram_id)
-    return jsonify({"ok": True, "online_now": len(online_ids)})
+    payload = {"ok": True, "online_now": len(online_ids)}
+    if total_members is not None:
+        payload["total_members"] = total_members
+    return jsonify(payload)
 
 
 # =========================================================
