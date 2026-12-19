@@ -50,6 +50,62 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 MINI_APP_URL = "https://captcha-earning-bot.onrender.com/"
 CHANNEL_URL = "https://t.me/CaptchaEarnIndiaOfficial"
+BOT_USERNAME = "CaptchaEarnIndiaBot"
+
+# Referral commission: 10% of a referred user's coin earnings,
+# capped per referrer per IST day (abuse guard).
+REFERRAL_RATE = 0.10
+REFERRAL_DAILY_CAP_COINS = 200
+# Referrals OFF for this deploy (owner decision Dec 19, 2026).
+# Code stays dormant: no commission queries, no referred_by
+# writes, stats endpoint disabled. Enable later only together
+# with referrals.sql + frontend card: REFERRALS_ENABLED=true
+REFERRALS_ENABLED = os.environ.get(
+    "REFERRALS_ENABLED", "false"
+).strip().lower() in ("1", "true", "yes")
+
+# Auto-bot plan config (Dec 18 spec). PRO payment is NOT built
+# yet; these hooks read users.pro_until so PRO can switch on
+# later without another config change. Missing pro_until column
+# or value = free plan, never a crash.
+#   free: 5-minute session, 6s timer, no daily auto-bot cap
+#   pro:  60-minute session, 3s timer, 750 auto-bot coins/day cap
+PLAN_CONFIG = {
+    "free": {
+        "session_seconds": 5 * 60,
+        "solve_seconds": 6,
+        "daily_auto_cap": None,
+    },
+    "pro": {
+        "session_seconds": 60 * 60,
+        "solve_seconds": 3,
+        "daily_auto_cap": 750,
+    },
+}
+
+
+def user_plan(user):
+    """'pro' while pro_until is in the future, else 'free'."""
+    if not user:
+        return "free"
+    raw = user.get("pro_until")
+    if not raw:
+        return "free"
+    try:
+        until = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return "free"
+    if until.tzinfo is None:
+        until = until.replace(tzinfo=timezone.utc)
+    return "pro" if until > datetime.now(timezone.utc) else "free"
+
+
+def plan_config(user):
+    return PLAN_CONFIG[user_plan(user)]
+
+
+def auto_solve_seconds(user):
+    return plan_config(user)["solve_seconds"]
 
 print("Starting Captcha Earn Bot...", flush=True)
 
@@ -64,6 +120,86 @@ challenge_lock = threading.Lock()
 
 app = Flask(__name__)
 CORS(app, resources={r"/api/*": {"origins": "https://himanshu02000.github.io"}})
+
+# =========================================================
+# LIVE STATS (real data only; no estimated or inflated counts)
+# =========================================================
+# Owner-reported all-time captcha total as of 2026-12-19.
+# Existing schema has no historical solve ledger, so the DB
+# counter starts at zero when stats.sql is deployed and this
+# documented seed is added for display: 6,479 + later solves.
+CAPTCHAS_SOLVED_SEED = 6479
+# Owner-reported total paid to users as of 2026-12-19 (INR).
+# Historical paid withdrawal rows are represented by this seed;
+# stats.sql stamps paid_at only on future paid transitions, and
+# the RPC sums amount_inr for those rows to avoid double-counting.
+PAID_TO_USERS_SEED_INR = 3796
+LIVE_STATS_ONLINE_WINDOW_SECONDS = 10 * 60
+LIVE_STATS_CACHE_SECONDS = 10
+activity_lock = threading.Lock()
+last_seen_memory = {}
+last_seen_persisted = {}
+live_stats_cache = {"at": 0.0, "data": None}
+
+
+def touch_activity(telegram_id, persist=False):
+    """Record a real authenticated API call. Memory is updated on
+    every call; last_seen_at is persisted at most once a minute
+    (from the stats poll) so online presence survives restarts
+    without a DB write on every solve. Fails open pre-stats.sql."""
+    now = time.time()
+    telegram_id = int(telegram_id)
+    should_persist = False
+    with activity_lock:
+        last_seen_memory[telegram_id] = now
+        if persist and now - last_seen_persisted.get(telegram_id, 0) >= 60:
+            last_seen_persisted[telegram_id] = now
+            should_persist = True
+    if should_persist:
+        try:
+            (
+                supabase
+                .table("users")
+                .update({
+                    "last_seen_at": datetime.now(timezone.utc).isoformat()
+                })
+                .eq("telegram_id", telegram_id)
+                .execute()
+            )
+        except Exception as exc:
+            print("LAST SEEN UPDATE ERROR:", repr(exc), flush=True)
+
+
+def online_user_ids_memory(now=None):
+    now = time.time() if now is None else now
+    cutoff = now - LIVE_STATS_ONLINE_WINDOW_SECONDS
+    with activity_lock:
+        stale = [uid for uid, seen in last_seen_memory.items()
+                 if seen < cutoff]
+        for uid in stale:
+            last_seen_memory.pop(uid, None)
+        return set(last_seen_memory.keys())
+
+
+def record_captcha_solved(telegram_id):
+    """Increment the post-seed solve counter. Fails open if
+    stats.sql has not been run; never blocks earning."""
+    try:
+        user = get_user(telegram_id)
+        if not user or "captchas_solved_total" not in user:
+            return False
+        current = int(user.get("captchas_solved_total") or 0)
+        (
+            supabase
+            .table("users")
+            .update({"captchas_solved_total": current + 1})
+            .eq("telegram_id", telegram_id)
+            .execute()
+        )
+        return True
+    except Exception as exc:
+        print("CAPTCHA COUNTER ERROR:", repr(exc), flush=True)
+        return False
 
 
 # =========================================================
@@ -155,7 +291,9 @@ def authenticated_user():
     if not user_data:
         return None, None
 
-    return user_data, int(user_data["id"])
+    telegram_id = int(user_data["id"])
+    touch_activity(telegram_id)
+    return user_data, telegram_id
 
 
 # =========================================================
@@ -181,11 +319,39 @@ def get_user(telegram_id):
         return None
 
 
-def ensure_user(telegram_id, username=None):
+def ensure_user(telegram_id, username=None, referred_by=None):
+
+    # Referral attribution is first-touch only: a valid referrer is
+    # recorded once and never changed afterwards. Self-referral and
+    # unknown referrers are ignored.
+    valid_referrer = None
+    if REFERRALS_ENABLED and referred_by is not None:
+        try:
+            candidate = int(referred_by)
+        except (TypeError, ValueError):
+            candidate = None
+        if candidate and candidate != telegram_id:
+            if get_user(candidate) is not None:
+                valid_referrer = candidate
 
     user = get_user(telegram_id)
 
     if user:
+
+        if valid_referrer and not user.get("referred_by"):
+            try:
+                (
+                    supabase
+                    .table("users")
+                    .update({"referred_by": valid_referrer})
+                    .eq("telegram_id", telegram_id)
+                    .is_("referred_by", "null")
+                    .execute()
+                )
+                user["referred_by"] = valid_referrer
+            except Exception as exc:
+                # referrals.sql not run yet: never break signup.
+                print("REFERRAL ATTRIBUTION ERROR:", repr(exc), flush=True)
 
         if username and user.get("username") != username:
 
@@ -209,15 +375,18 @@ def ensure_user(telegram_id, username=None):
 
         return user
 
+    new_user = {
+        "telegram_id": telegram_id,
+        "username": username,
+        "balance": 0,
+    }
+    if REFERRALS_ENABLED:
+        new_user["referred_by"] = valid_referrer
     try:
         result = (
             supabase
             .table("users")
-            .insert({
-                "telegram_id": telegram_id,
-                "username": username,
-                "balance": 0
-            })
+            .insert(new_user)
             .execute()
         )
 
@@ -226,6 +395,24 @@ def ensure_user(telegram_id, username=None):
 
     except Exception as exc:
         print("CREATE USER ERROR:", repr(exc), flush=True)
+        # If referrals.sql has not been run yet, the referred_by
+        # column does not exist; retry without it so signup works.
+        if True:  # always retry without referred_by column
+            try:
+                result = (
+                    supabase
+                    .table("users")
+                    .insert({
+                        "telegram_id": telegram_id,
+                        "username": username,
+                        "balance": 0
+                    })
+                    .execute()
+                )
+                if result.data:
+                    return result.data[0]
+            except Exception as exc2:
+                print("CREATE USER RETRY ERROR:", repr(exc2), flush=True)
 
     return get_user(telegram_id)
 
@@ -511,9 +698,19 @@ async def start_command(
     if telegram_user is None or update.message is None:
         return
 
+    referred_by = None
+    if context.args:
+        arg = str(context.args[0]).strip()
+        if arg.startswith("ref_"):
+            try:
+                referred_by = int(arg[4:])
+            except ValueError:
+                referred_by = None
+
     user = ensure_user(
         telegram_user.id,
-        telegram_user.username or telegram_user.first_name
+        telegram_user.username or telegram_user.first_name,
+        referred_by=referred_by
     )
 
     if user is None:
@@ -812,7 +1009,14 @@ def mini_app_session():
     return jsonify({
         "ok": True,
         "name": user_data.get("first_name", "User"),
-        "balance": user.get("balance", 0) or 0
+        "balance": user.get("balance", 0) or 0,
+        "plan": user_plan(user),
+        "session_seconds": plan_config(user)["session_seconds"],
+        "auto_solve_seconds": auto_solve_seconds(user),
+        "daily_auto_cap": plan_config(user)["daily_auto_cap"],
+        "sessions_today": count_sessions_completed_today(telegram_id),
+        "streak_required": STREAK_SESSIONS_REQUIRED,
+        "streak_bonus_coins": STREAK_BONUS_COINS
     })
 
 
@@ -962,6 +1166,8 @@ def mini_app_answer():
         # Consume CAPTCHA before awarding the reward.
         challenges.pop(challenge_id, None)
 
+    record_captcha_solved(telegram_id)
+
     # Hold the coin as pending: it is only credited when the
     # rewarded ad shown after this solve completes.
     with pending_lock:
@@ -1012,7 +1218,7 @@ def mini_app_claim_solve():
 
         pending_solve_coins[telegram_id] = pending - 1
 
-    balance = add_one_coin(telegram_id)
+    balance = earn_coins(telegram_id, 1, "solve")
 
     if balance is None:
 
@@ -1073,7 +1279,7 @@ def mini_app_ad_reward():
 
         last_ad_reward_at[telegram_id] = now
 
-    balance = add_one_coin(telegram_id)
+    balance = earn_coins(telegram_id, 1, "ad_reward")
 
     if balance is None:
         return jsonify({
@@ -1096,6 +1302,45 @@ def mini_app_ad_reward():
 
 auto_solve_lock = threading.Lock()
 last_auto_solve_at = {}
+
+
+def check_and_count_auto_coin(telegram_id):
+    """Enforce the PRO daily auto-bot cap. Returns an error
+    string when capped, else None. Counter lives on the users
+    row (auto_coins_date / auto_coins_today, autobot_upgrades.sql);
+    if those columns do not exist yet, fail open (no cap) rather
+    than breaking earning."""
+    user = get_user(telegram_id)
+    cap = plan_config(user)["daily_auto_cap"]
+    if cap is None:
+        return None
+    today = india_today().isoformat()
+    try:
+        counted_today = (
+            int(user.get("auto_coins_today") or 0)
+            if str(user.get("auto_coins_date")) == today else 0
+        )
+    except (TypeError, ValueError):
+        counted_today = 0
+    if counted_today >= cap:
+        return (
+            "Daily auto-bot limit reached ({} coins). "
+            "Come back tomorrow.".format(cap)
+        )
+    try:
+        (
+            supabase
+            .table("users")
+            .update({
+                "auto_coins_date": today,
+                "auto_coins_today": counted_today + 1,
+            })
+            .eq("telegram_id", telegram_id)
+            .execute()
+        )
+    except Exception as exc:
+        print("AUTO CAP COUNT ERROR:", repr(exc), flush=True)
+    return None
 
 
 @app.route("/api/auto-solve", methods=["POST"])
@@ -1167,7 +1412,15 @@ def mini_app_auto_solve():
 
         last_auto_solve_at[telegram_id] = now
 
-    balance = add_one_coin(telegram_id)
+    record_captcha_solved(telegram_id)
+
+    # PRO daily auto-bot coin cap (750/day). Free plan: no cap.
+    cap_error = check_and_count_auto_coin(telegram_id)
+    if cap_error:
+        return jsonify({"ok": False, "error": cap_error,
+                        "daily_cap_reached": True}), 429
+
+    balance = earn_coins(telegram_id, 1, "auto_solve")
 
     if balance is None:
         return jsonify({
@@ -1186,7 +1439,7 @@ def mini_app_auto_solve():
 
 # =========================================================
 # DAILY CHECK-IN BONUS
-# A full 25-minute auto-bot session unlocks one claim per day.
+# A full auto-bot session (free 5 min / PRO 60 min) unlocks one claim per day.
 # Rewards: day 1 = 5 coins, day 2 = 7 coins, ... (2 * day + 3).
 # A 14-day streak pays 252 coins; missing a day restarts it.
 # =========================================================
@@ -1195,9 +1448,16 @@ IST = timezone(timedelta(hours=5, minutes=30))
 
 CHECKIN_MAX_DAYS = 14
 
-# A session only counts if it ran at least this long. 25 minutes
-# with a 30-second tolerance for clock drift.
-AUTO_SESSION_REQUIRED_SECONDS = 24 * 60 + 30
+# A session only counts if it ran (almost) its full plan length:
+# free 5 minutes / PRO 60 minutes, minus 30s clock tolerance.
+AUTO_SESSION_TOLERANCE_SECONDS = 30
+
+
+def auto_session_required_seconds(user):
+    return (
+        plan_config(user)["session_seconds"]
+        - AUTO_SESSION_TOLERANCE_SECONDS
+    )
 
 checkin_lock = threading.Lock()
 
@@ -1217,11 +1477,21 @@ def add_coins(telegram_id, amount):
     try:
         old_balance = float(user.get("balance", 0) or 0)
         new_balance = old_balance + amount
+        updates = {"balance": new_balance}
+        # Gross positive credits only. This counter starts when
+        # stats.sql is deployed; chargebacks do not rewrite the
+        # historical credited total. Missing column = pre-SQL,
+        # so update balance only and fail open.
+        if amount and float(amount) > 0 and "coins_credited_total" in user:
+            updates["coins_credited_total"] = (
+                float(user.get("coins_credited_total") or 0)
+                + float(amount)
+            )
 
         result = (
             supabase
             .table("users")
-            .update({"balance": new_balance})
+            .update(updates)
             .eq("telegram_id", telegram_id)
             .select("telegram_id, balance")
             .execute()
@@ -1235,6 +1505,107 @@ def add_coins(telegram_id, amount):
     except Exception as exc:
         print("BALANCE UPDATE ERROR:", repr(exc), flush=True)
         return None
+
+
+# =========================================================
+# REFERRALS — 10% commission, capped per referrer per day
+# =========================================================
+# earn_coins() is the single entry point for user earnings
+# (solve claim, auto-solve, ad reward, check-in). It credits the
+# earner, then pays their referrer 10% as bonus coins. Lootably
+# postback, streak bonus and referral commission itself do NOT
+# go through earn_coins, so commission never recurses.
+
+referral_lock = threading.Lock()
+
+
+def referral_commission_today(referrer_id):
+    try:
+        rows = (
+            supabase
+            .table("referral_earnings")
+            .select("commission")
+            .eq("referrer_id", referrer_id)
+            .eq("earned_date", india_today().isoformat())
+            .execute()
+        ).data or []
+        return sum(float(r.get("commission") or 0) for r in rows)
+    except Exception as exc:
+        print("REFERRAL TODAY ERROR:", repr(exc), flush=True)
+        return None
+
+
+def pay_referral_commission(earner_id, base_coins, source):
+    """Pay 10% of base_coins to the earner's referrer.
+    Returns commission paid (0 when none/capped/unknown)."""
+    try:
+        earner = get_user(earner_id)
+        if not earner:
+            return 0
+        referrer_id = earner.get("referred_by")
+        if not referrer_id or int(referrer_id) == int(earner_id):
+            return 0
+        referrer_id = int(referrer_id)
+
+        with referral_lock:
+            already = referral_commission_today(referrer_id)
+            if already is None:
+                return 0
+            remaining = REFERRAL_DAILY_CAP_COINS - already
+            if remaining <= 0:
+                return 0
+            commission = round(
+                min(float(base_coins) * REFERRAL_RATE, remaining), 2
+            )
+            if commission <= 0:
+                return 0
+            # Record first (cap accounting), then credit. If the
+            # credit fails, remove the record so cap is not eaten.
+            inserted = (
+                supabase
+                .table("referral_earnings")
+                .insert({
+                    "referrer_id": referrer_id,
+                    "earner_id": int(earner_id),
+                    "source": source,
+                    "base_coins": float(base_coins),
+                    "commission": commission,
+                    "earned_date": india_today().isoformat(),
+                })
+                .execute()
+            )
+            row_id = None
+            if inserted.data:
+                row_id = inserted.data[0].get("id")
+            if add_coins(referrer_id, commission) is None:
+                if row_id:
+                    try:
+                        (
+                            supabase
+                            .table("referral_earnings")
+                            .delete()
+                            .eq("id", row_id)
+                            .execute()
+                        )
+                    except Exception:
+                        pass
+                return 0
+            return commission
+    except Exception as exc:
+        # referrals.sql not run yet etc: earnings must never break.
+        print("REFERRAL COMMISSION ERROR:", repr(exc), flush=True)
+        return 0
+
+
+def earn_coins(telegram_id, amount, source):
+    """Credit earnings + referral commission. Returns new balance
+    of the earner, or None if the credit failed."""
+    balance = add_coins(telegram_id, amount)
+    if balance is None:
+        return None
+    if REFERRALS_ENABLED and amount and float(amount) > 0:
+        pay_referral_commission(telegram_id, amount, source)
+    return balance
 
 
 def get_latest_checkin(telegram_id):
@@ -1341,6 +1712,68 @@ def checkin_state(telegram_id):
     }
 
 
+# Streak bonus: 3 full auto-bot sessions in one IST day pays
+# +20 bonus coins, once per day (autobot_streak_bonuses table,
+# see autobot_upgrades.sql).
+STREAK_SESSIONS_REQUIRED = 3
+STREAK_BONUS_COINS = 20
+
+
+def count_sessions_completed_today(telegram_id):
+    try:
+        day_start = datetime.combine(
+            india_today(), datetime.min.time()
+        ).replace(tzinfo=IST)
+        rows = (
+            supabase
+            .table("auto_sessions")
+            .select("id")
+            .eq("user_id", telegram_id)
+            .gte("completed_at", day_start.isoformat())
+            .execute()
+        ).data or []
+        return len(rows)
+    except Exception as exc:
+        print("SESSION COUNT ERROR:", repr(exc), flush=True)
+        return 0
+
+
+def claim_streak_bonus(telegram_id):
+    """Credit the daily streak bonus once. Returns coins paid."""
+    today = india_today().isoformat()
+    try:
+        inserted = (
+            supabase
+            .table("autobot_streak_bonuses")
+            .insert({
+                "user_id": telegram_id,
+                "bonus_date": today,
+                "coins": STREAK_BONUS_COINS,
+            })
+            .execute()
+        )
+    except Exception as exc:
+        # Unique violation = already paid today. Missing table =
+        # autobot_upgrades.sql not run yet. Either way: no bonus,
+        # session completion itself must not fail.
+        print("STREAK BONUS INSERT:", repr(exc), flush=True)
+        return 0
+    if add_coins(telegram_id, STREAK_BONUS_COINS) is None:
+        try:
+            (
+                supabase
+                .table("autobot_streak_bonuses")
+                .delete()
+                .eq("user_id", telegram_id)
+                .eq("bonus_date", today)
+                .execute()
+            )
+        except Exception:
+            pass
+        return 0
+    return STREAK_BONUS_COINS
+
+
 @app.route("/api/autobot/start", methods=["POST"])
 def autobot_start_session():
 
@@ -1377,7 +1810,17 @@ def autobot_start_session():
 
     return jsonify({
         "ok": True,
-        "session_id": session_id
+        "session_id": session_id,
+        "plan": user_plan(get_user(telegram_id)),
+        "session_seconds": plan_config(
+            get_user(telegram_id)
+        )["session_seconds"],
+        "auto_solve_seconds": auto_solve_seconds(
+            get_user(telegram_id)
+        ),
+        "daily_auto_cap": plan_config(
+            get_user(telegram_id)
+        )["daily_auto_cap"]
     })
 
 
@@ -1394,6 +1837,14 @@ def autobot_complete_session():
 
     body = request.get_json(silent=True) or {}
     session_id = body.get("session_id")
+
+    # Coins the frontend counted this session (display/notification
+    # only; actual coins were credited per auto-solve).
+    try:
+        coins_earned = int(body.get("coins_earned") or 0)
+    except (TypeError, ValueError):
+        coins_earned = 0
+    coins_earned = max(0, min(coins_earned, 1000))
 
     if not isinstance(session_id, str) or not session_id:
         return jsonify({
@@ -1448,11 +1899,11 @@ def autobot_complete_session():
         datetime.now(timezone.utc) - started_at
     ).total_seconds()
 
-    if elapsed < AUTO_SESSION_REQUIRED_SECONDS:
+    if elapsed < auto_session_required_seconds(get_user(telegram_id)):
         return jsonify({
             "ok": False,
             "error":
-                "Only full 25-minute sessions count. "
+                "Only full sessions count. "
                 "Stopping early does not qualify."
         }), 400
 
@@ -1463,7 +1914,8 @@ def autobot_complete_session():
             .update({
                 "completed_at": datetime.now(
                     timezone.utc
-                ).isoformat()
+                ).isoformat(),
+                "coins_earned": coins_earned
             })
             .eq("id", session_id)
             .eq("user_id", telegram_id)
@@ -1480,11 +1932,61 @@ def autobot_complete_session():
                 "Try again."
         }), 500
 
+    # Streak bonus: 3 completed sessions in one IST day = +20
+    # coins, once per day, server-enforced by the unique
+    # (user_id, bonus_date) row in autobot_streak_bonuses.
+    streak_bonus = 0
+    sessions_today = count_sessions_completed_today(telegram_id)
+    if sessions_today >= STREAK_SESSIONS_REQUIRED:
+        streak_bonus = claim_streak_bonus(telegram_id)
+
+    # Session-complete Telegram notification. Duplicate guard:
+    # completed_at was already checked above (second call gets
+    # "already completed"), plus notified_at is stamped when the
+    # column exists (autobot_upgrades.sql).
+    notified = False
+    if not row.get("notified_at"):
+        text = (
+            "✅ Auto-bot session complete! "
+            "+{} coins earned this session.".format(coins_earned)
+        )
+        if streak_bonus:
+            text += (
+                " 🎉 Streak bonus: +{} coins for {} sessions today!"
+                .format(streak_bonus, sessions_today)
+            )
+        text += " Open the app to start another session."
+        try:
+            ok, _blocked = _idle_send(telegram_id, text)
+            notified = bool(ok)
+        except Exception as exc:
+            print("SESSION NOTIFY ERROR:", repr(exc), flush=True)
+        if notified:
+            try:
+                (
+                    supabase
+                    .table("auto_sessions")
+                    .update({
+                        "notified_at": datetime.now(
+                            timezone.utc
+                        ).isoformat()
+                    })
+                    .eq("id", session_id)
+                    .execute()
+                )
+            except Exception:
+                pass  # column may not exist yet; completed_at guard holds
+
     return jsonify({
         "ok": True,
         "message":
             "Session complete. You can claim "
-            "your daily check-in bonus."
+            "your daily check-in bonus.",
+        "coins_earned": coins_earned,
+        "sessions_today": sessions_today,
+        "streak_bonus": streak_bonus,
+        "streak_required": STREAK_SESSIONS_REQUIRED,
+        "notified": notified
     })
 
 
@@ -1524,7 +2026,7 @@ def checkin_claim():
             return jsonify({
                 "ok": False,
                 "error":
-                    "Finish one full 25-minute auto-bot session "
+                    "Finish one full auto-bot session "
                     "first, then claim your bonus."
             }), 400
 
@@ -1540,7 +2042,7 @@ def checkin_claim():
         coins = checkin_reward(day_number)
         today = india_today().isoformat()
 
-        balance = add_coins(telegram_id, coins)
+        balance = earn_coins(telegram_id, coins, "checkin")
 
         if balance is None:
             return jsonify({
@@ -1986,6 +2488,269 @@ def request_withdrawal():
 
 
 # =========================================================
+# REFERRAL STATS API
+# =========================================================
+
+@app.route("/api/referral/stats", methods=["POST"])
+def referral_stats():
+
+    if not REFERRALS_ENABLED:
+        return jsonify({"ok": False, "error": "Referrals are not enabled."}), 404
+
+    user_data, telegram_id = authenticated_user()
+
+    if not user_data:
+        return jsonify({
+            "ok": False,
+            "error": "Telegram authentication failed."
+        }), 401
+
+    friends = 0
+    earned_total = 0.0
+    try:
+        rows = (
+            supabase
+            .table("users")
+            .select("telegram_id")
+            .eq("referred_by", telegram_id)
+            .execute()
+        ).data or []
+        friends = len(rows)
+    except Exception as exc:
+        print("REFERRAL FRIENDS ERROR:", repr(exc), flush=True)
+
+    try:
+        rows = (
+            supabase
+            .table("referral_earnings")
+            .select("commission")
+            .eq("referrer_id", telegram_id)
+            .execute()
+        ).data or []
+        earned_total = round(
+            sum(float(r.get("commission") or 0) for r in rows), 2
+        )
+    except Exception as exc:
+        print("REFERRAL TOTAL ERROR:", repr(exc), flush=True)
+
+    return jsonify({
+        "ok": True,
+        "referral_link":
+            "https://t.me/{}?start=ref_{}".format(
+                BOT_USERNAME, telegram_id
+            ),
+        "friends": friends,
+        "earned_total": earned_total,
+        "commission_rate_percent": int(REFERRAL_RATE * 100),
+        "daily_cap_coins": REFERRAL_DAILY_CAP_COINS
+    })
+
+
+# =========================================================
+# RECENT WITHDRAWALS FEED (privacy-safe, paid only)
+# =========================================================
+# Status semantics from withdrawals_*.sql: rows are inserted as
+# 'pending'; 'paid' is the completed state (pending/paid counting
+# rule in v2/v3). Only 'paid' rows are shown. Usernames are
+# masked; payout_details (UPI id / wallet) is never selected.
+
+def mask_username(name):
+    text = str(name or "").strip()
+    if len(text) <= 2:
+        return (text[:1] + "***") if text else "***"
+    return text[:2] + "***"
+
+
+@app.route("/api/withdrawals/recent", methods=["POST"])
+def recent_withdrawals():
+
+    user_data, telegram_id = authenticated_user()
+
+    if not user_data:
+        return jsonify({
+            "ok": False,
+            "error": "Telegram authentication failed."
+        }), 401
+
+    rows = []
+    try:
+        rows = (
+            supabase
+            .table("withdrawals")
+            .select(
+                "telegram_id, coins_requested, "
+                "payout_method, status, created_at"
+            )
+            .eq("status", "paid")
+            .order("created_at", desc=True)
+            .limit(20)
+            .execute()
+        ).data or []
+    except Exception as exc:
+        print("RECENT WITHDRAWALS ERROR:", repr(exc), flush=True)
+        try:
+            rows = (
+                supabase
+                .table("withdrawals")
+                .select(
+                    "telegram_id, coins_requested, "
+                    "payout_method, status"
+                )
+                .eq("status", "paid")
+                .order("id", desc=True)
+                .limit(20)
+                .execute()
+            ).data or []
+        except Exception as exc2:
+            print("RECENT WITHDRAWALS FALLBACK ERROR:",
+                  repr(exc2), flush=True)
+            rows = []
+
+    # Resolve usernames in one query; never expose full names.
+    names = {}
+    ids = []
+    for row in rows:
+        try:
+            ids.append(int(row.get("telegram_id")))
+        except (TypeError, ValueError):
+            continue
+    if ids:
+        try:
+            user_rows = (
+                supabase
+                .table("users")
+                .select("telegram_id, username")
+                .in_("telegram_id", ids)
+                .execute()
+            ).data or []
+            for user_row in user_rows:
+                names[int(user_row["telegram_id"])] = \
+                    user_row.get("username")
+        except Exception as exc:
+            print("RECENT WITHDRAWALS NAMES ERROR:",
+                  repr(exc), flush=True)
+
+    now = datetime.now(timezone.utc)
+    items = []
+    for row in rows:
+        try:
+            coins = float(row.get("coins_requested") or 0)
+        except (TypeError, ValueError):
+            continue
+        minutes_ago = None
+        created = _idle_parse_ts(row.get("created_at"))
+        if created:
+            minutes_ago = max(
+                0, int((now - created).total_seconds() // 60)
+            )
+        items.append({
+            "user": mask_username(
+                names.get(int(row["telegram_id"]))
+                if str(row.get("telegram_id", "")).isdigit()
+                else None
+            ),
+            "amount_usd": round(coins / 5000, 2),
+            "coins": int(coins),
+            "method": row.get("payout_method") or "UPI",
+            "minutes_ago": minutes_ago
+        })
+
+    return jsonify({"ok": True, "withdrawals": items})
+
+
+# =========================================================
+# LIVE STATS API (real backend data only)
+# =========================================================
+
+def _live_stats_fallback():
+    """Pre-stats.sql fallback: exact member count + in-memory
+    online users. Counter totals are omitted, never estimated."""
+    stats = {"online_now": len(online_user_ids_memory())}
+    try:
+        result = (
+            supabase
+            .table("users")
+            .select("telegram_id", count="exact")
+            .limit(1)
+            .execute()
+        )
+        if result.count is not None:
+            stats["total_members"] = int(result.count)
+    except Exception as exc:
+        print("LIVE STATS FALLBACK ERROR:", repr(exc), flush=True)
+    return stats
+
+
+def get_live_stats():
+    now = time.time()
+    with activity_lock:
+        cached = live_stats_cache.get("data")
+        if cached is not None and now - live_stats_cache.get("at", 0) < LIVE_STATS_CACHE_SECONDS:
+            # Online presence can change inside the cache window;
+            # refresh that one real number from memory/DB union
+            # stored in the cached payload.
+            data = dict(cached)
+            db_ids = set(data.pop("_online_ids", []))
+            data["online_now"] = len(db_ids | online_user_ids_memory(now))
+            return data
+    try:
+        result = supabase.rpc("get_live_stats", {}).execute()
+        row = result.data
+        if isinstance(row, list):
+            row = row[0] if row else {}
+        if not isinstance(row, dict) or not row:
+            raise ValueError("Empty live stats RPC result")
+        db_online_ids = set()
+        for uid in row.get("online_ids") or []:
+            try:
+                db_online_ids.add(int(uid))
+            except (TypeError, ValueError):
+                continue
+        stats = {
+            "online_now": len(db_online_ids | online_user_ids_memory(now)),
+            "total_members": int(row.get("total_members") or 0),
+            # Documented owner-reported seed + real post-deploy solves.
+            "total_captchas_solved": CAPTCHAS_SOLVED_SEED + int(
+                row.get("captchas_solved_after_seed") or 0
+            ),
+            # Counter starts at stats.sql deploy; frontend labels
+            # this as live credited coins, not all-time paid out.
+            "total_coins_credited": float(
+                row.get("coins_credited_after_counter_start") or 0
+            ),
+            "total_paid_inr": PAID_TO_USERS_SEED_INR + float(
+                row.get("paid_inr_after_seed") or 0
+            ),
+            "_online_ids": sorted(db_online_ids),
+        }
+    except Exception as exc:
+        print("LIVE STATS RPC ERROR:", repr(exc), flush=True)
+        stats = _live_stats_fallback()
+        stats["_online_ids"] = sorted(online_user_ids_memory(now))
+    with activity_lock:
+        live_stats_cache["at"] = now
+        live_stats_cache["data"] = dict(stats)
+    stats.pop("_online_ids", None)
+    return stats
+
+
+@app.route("/api/stats/live", methods=["POST"])
+def live_stats():
+    user_data, telegram_id = authenticated_user()
+    if not user_data:
+        return jsonify({
+            "ok": False,
+            "error": "Telegram authentication failed."
+        }), 401
+    touch_activity(telegram_id, persist=True)
+    stats = get_live_stats()
+    # The caller is definitionally active now, even if a cached
+    # aggregate predates their first call in this process.
+    stats["online_now"] = max(1, int(stats.get("online_now") or 0))
+    return jsonify({"ok": True, **stats})
+
+
+# =========================================================
 # BOT SETUP & MAIN
 # =========================================================
 
@@ -2167,8 +2932,8 @@ def idle_reminder_scan():
 # user per 24h, sharing the `idle_reminders.last_reminded_at`
 # cooldown with the daily reminder, so nobody ever gets both
 # messages on the same day. Blocked users are skipped forever.
-# A session that was never completed counts as ended 25 minutes
-# after it started (the user closed the app mid-session).
+# A session that was never completed counts as ended 60 minutes
+# after it started (longest plan; user closed the app mid-session).
 
 STOPPED_ALERT_AFTER_HOURS = 3
 STOPPED_EARNING_MESSAGE = (
@@ -2188,7 +2953,7 @@ def stopped_earning_scan():
     except Exception as exc:
         print("stopped alert: sessions read failed:", exc, flush=True)
         return
-    # Latest session end per user: completed_at, else started_at + 25 min.
+    # Latest session end per user: completed_at, else started_at + 60 min.
     last_end = {}
     for row in rows:
         try:
@@ -2199,7 +2964,7 @@ def stopped_earning_scan():
         if not started:
             continue
         completed = _idle_parse_ts(row.get("completed_at"))
-        end = completed or (started + timedelta(minutes=25))
+        end = completed or (started + timedelta(minutes=60))
         if uid not in last_end or end > last_end[uid]:
             last_end[uid] = end
     if not last_end:
