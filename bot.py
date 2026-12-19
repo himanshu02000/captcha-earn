@@ -65,6 +65,60 @@ challenge_lock = threading.Lock()
 app = Flask(__name__)
 CORS(app, resources={r"/api/*": {"origins": "https://himanshu02000.github.io"}})
 
+# =========================================================
+# ONLINE NOW (real authenticated activity only)
+# =========================================================
+ONLINE_WINDOW_SECONDS = 10 * 60
+activity_lock = threading.Lock()
+last_seen_memory = {}
+last_seen_persisted = {}
+
+
+def touch_activity(telegram_id, persist=False):
+    """Record a real authenticated API call.
+
+    Memory updates on every authenticated call. last_seen_at is
+    persisted at most once a minute per user, and only from the
+    online-strip poll, so presence survives restarts without a
+    database write on every solve. Fails open if the column is
+    unavailable.
+    """
+    now = time.time()
+    telegram_id = int(telegram_id)
+    should_persist = False
+    with activity_lock:
+        last_seen_memory[telegram_id] = now
+        if persist and now - last_seen_persisted.get(telegram_id, 0) >= 60:
+            last_seen_persisted[telegram_id] = now
+            should_persist = True
+    if should_persist:
+        try:
+            (
+                supabase
+                .table("users")
+                .update({
+                    "last_seen_at": datetime.now(timezone.utc).isoformat()
+                })
+                .eq("telegram_id", telegram_id)
+                .execute()
+            )
+        except Exception as exc:
+            print("LAST SEEN UPDATE ERROR:", repr(exc), flush=True)
+
+
+def online_user_ids_memory(now=None):
+    now = time.time() if now is None else now
+    cutoff = now - ONLINE_WINDOW_SECONDS
+    with activity_lock:
+        stale = [
+            uid for uid, seen in last_seen_memory.items()
+            if seen < cutoff
+        ]
+        for uid in stale:
+            last_seen_memory.pop(uid, None)
+        return set(last_seen_memory.keys())
+
+
 
 # =========================================================
 # TELEGRAM MINI APP AUTHENTICATION
@@ -155,7 +209,9 @@ def authenticated_user():
     if not user_data:
         return None, None
 
-    return user_data, int(user_data["id"])
+    telegram_id = int(user_data["id"])
+    touch_activity(telegram_id)
+    return user_data, telegram_id
 
 
 # =========================================================
@@ -1983,6 +2039,73 @@ def request_withdrawal():
             "ok": False,
             "error": "Withdrawal failed. Please try again."
         }), 500
+
+
+
+# =========================================================
+# ONLINE NOW API (real backend data only)
+# =========================================================
+
+def _online_stats_fallback(now):
+    """Use real DB presence when the RPC is unavailable.
+
+    If last_seen_at is unavailable too, online_now falls back to
+    this process's real in-memory authenticated activity.
+    """
+    online_ids = online_user_ids_memory(now)
+    cutoff = datetime.fromtimestamp(
+        now - ONLINE_WINDOW_SECONDS, timezone.utc
+    ).isoformat()
+    try:
+        result = (
+            supabase
+            .table("users")
+            .select("telegram_id")
+            .gte("last_seen_at", cutoff)
+            .execute()
+        )
+        for row in result.data or []:
+            try:
+                online_ids.add(int(row["telegram_id"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+    except Exception as exc:
+        print("ONLINE NOW DB FALLBACK ERROR:", repr(exc), flush=True)
+    return online_ids
+
+
+@app.route("/api/stats/live", methods=["POST"])
+def live_stats():
+    user_data, telegram_id = authenticated_user()
+    if not user_data:
+        return jsonify({
+            "ok": False,
+            "error": "Telegram authentication failed."
+        }), 401
+
+    touch_activity(telegram_id, persist=True)
+    now = time.time()
+    online_ids = online_user_ids_memory(now)
+    try:
+        result = supabase.rpc("get_live_stats", {}).execute()
+        row = result.data
+        if isinstance(row, list):
+            row = row[0] if row else {}
+        if not isinstance(row, dict) or not row:
+            raise ValueError("Empty live stats RPC result")
+        for uid in row.get("online_ids") or []:
+            try:
+                online_ids.add(int(uid))
+            except (TypeError, ValueError):
+                continue
+    except Exception as exc:
+        print("ONLINE NOW RPC ERROR:", repr(exc), flush=True)
+        online_ids = _online_stats_fallback(now)
+        online_ids |= online_user_ids_memory(now)
+
+    # The authenticated caller is active now by definition.
+    online_ids.add(telegram_id)
+    return jsonify({"ok": True, "online_now": len(online_ids)})
 
 
 # =========================================================
