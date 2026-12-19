@@ -36,6 +36,7 @@
           var next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
           applyTheme(next);
           try { localStorage.setItem("captcha-earn-theme", next); } catch (e) {}
+          document.dispatchEvent(new CustomEvent("captcha-theme-change", { detail: next }));
         });
       });
     })();
@@ -603,7 +604,11 @@ if (telegramApp) {
 
 demoMode = !telegramApp || !initData;
 
-function buildCaptchaSvg(text) {
+function currentTheme() {
+  return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+}
+
+function buildCaptchaSvg(text, dark) {
   const width = 560;
   const height = 180;
   const noise = [];
@@ -613,7 +618,7 @@ function buildCaptchaSvg(text) {
     const y = Math.floor(Math.random() * height);
     const r = 1 + Math.floor(Math.random() * 3);
     const opacity = (0.15 + Math.random() * 0.45).toFixed(2);
-    noise.push(`<circle cx="${x}" cy="${y}" r="${r}" fill="#334155" opacity="${opacity}"/>`);
+    noise.push(`<circle cx="${x}" cy="${y}" r="${r}" fill="${dark ? "#7fb3f5" : "#334155"}" opacity="${opacity}"/>`);
   }
 
   const lines = [];
@@ -624,7 +629,7 @@ function buildCaptchaSvg(text) {
     const x2 = Math.floor(Math.random() * width);
     const y2 = Math.floor(Math.random() * height);
     const strokeWidth = 1 + Math.floor(Math.random() * 3);
-    lines.push(`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#64748b" stroke-width="${strokeWidth}" opacity="0.45"/>`);
+    lines.push(`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${dark ? "#5b7fa6" : "#64748b"}" stroke-width="${strokeWidth}" opacity="0.45"/>`);
   }
 
   const chars = [];
@@ -639,17 +644,19 @@ function buildCaptchaSvg(text) {
     const skew = Math.floor(Math.random() * 15) - 7;
     const fontSize = 74 + Math.floor(Math.random() * 13);
 
-    chars.push(`<text x="${x}" y="${y}" font-family="Arial, sans-serif" font-size="${fontSize}px" font-weight="900" fill="#111827" transform="rotate(${rotation} ${x} ${y}) skewX(${skew})">${char}</text>`);
+    const darkColors = ["#e6eef8", "#7fb3f5", "#f87171", "#4ade80", "#c084fc"];
+    const fill = dark ? darkColors[Math.floor(Math.random() * darkColors.length)] : "#111827";
+    chars.push(`<text x="${x}" y="${y}" font-family="Arial, sans-serif" font-size="${fontSize}px" font-weight="900" fill="${fill}" transform="rotate(${rotation} ${x} ${y}) skewX(${skew})">${char}</text>`);
   }
 
   return `
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
-      <rect width="100%" height="100%" rx="18" fill="#f7fafc"/>
+      <rect width="100%" height="100%" rx="18" fill="${dark ? "#101f38" : "#f7fafc"}"/>
       ${noise.join("")}
       ${lines.join("")}
       ${chars.join("")}
-      <path d="M10 40 C120 100, 190 5, 290 55 S450 125, 550 35" fill="none" stroke="#1f2937" stroke-width="3" opacity="0.35"/>
-      <path d="M5 145 C110 90, 190 165, 310 120 S450 55, 555 135" fill="none" stroke="#475569" stroke-width="2" opacity="0.35"/>
+      <path d="M10 40 C120 100, 190 5, 290 55 S450 125, 550 35" fill="none" stroke="${dark ? "#9db1c9" : "#1f2937"}" stroke-width="3" opacity="0.35"/>
+      <path d="M5 145 C110 90, 190 165, 310 120 S450 55, 555 135" fill="none" stroke="${dark ? "#7c90ab" : "#475569"}" stroke-width="2" opacity="0.35"/>
     </svg>
   `;
 }
@@ -877,6 +884,19 @@ function setCaptchaImage(imageElement, src) {
   imageElement.src = src;
   retriggerMotion(imageElement, "captcha-in");
 }
+
+// Auto-solve box preview: a locally rendered demo captcha in the
+// current theme, shown before/after a session so the box never
+// looks broken. Purely visual — no backend challenge is created,
+// no attempts/expiry consumed; the real session fetches its own.
+function showAutoCaptchaPreview() {
+  setCaptchaImage(autoCaptchaImage, "data:image/svg+xml;charset=utf-8," +
+    encodeURIComponent(buildCaptchaSvg(makeDemoCaptcha(), currentTheme() === "dark")));
+}
+autoCaptchaImage.addEventListener("error", () => {
+  // Never leave a broken-image icon/alt text in the auto box.
+  if (!autoBotRunning) showAutoCaptchaPreview();
+});
 function flashCaptchaCorrect() {
   const box = captchaImage.closest(".captcha-box");
   if (box) retriggerMotion(box, "correct-flash");
@@ -902,7 +922,7 @@ function loadDemoChallenge() {
   answerInput.value = "";
 
   setCaptchaImage(captchaImage, "data:image/svg+xml;charset=utf-8," +
-    encodeURIComponent(buildCaptchaSvg(demoChallengeText)));
+    encodeURIComponent(buildCaptchaSvg(demoChallengeText, currentTheme() === "dark")));
 
   submitButton.disabled = false;
   setBalance(demoBalance);
@@ -936,7 +956,7 @@ async function loadChallenge() {
   captchaImage.removeAttribute("src");
 
   try {
-    const result = await apiRequest("/api/challenge", {});
+    const result = await apiRequest("/api/challenge", { theme: currentTheme() });
     challengeId = result.challenge_id;
 
     setCaptchaImage(captchaImage, captchaImageSrc(result));
@@ -1291,7 +1311,7 @@ async function runAutoBotLoop(token) {
     let challenge = null;
 
     try {
-      challenge = await apiRequest("/api/challenge", {});
+      challenge = await apiRequest("/api/challenge", { theme: currentTheme() });
     } catch (error) {
       setMsg(autoStatus, "could_not_load_captcha", { error: error.message });
       await autoDelay(5000);
@@ -1359,7 +1379,7 @@ async function runAutoBotLoop(token) {
 async function runDemoBotLoop(token) {
   while (autoBotRunning && token === autoRunToken) {
     setCaptchaImage(autoCaptchaImage, "data:image/svg+xml;charset=utf-8," +
-      encodeURIComponent(buildCaptchaSvg(makeDemoCaptcha())));
+      encodeURIComponent(buildCaptchaSvg(makeDemoCaptcha(), currentTheme() === "dark")));
 
     setMsg(autoStatus, "demo_bot_solving");
 
@@ -1441,7 +1461,7 @@ function finishAutoSession() {
   });
 
   autoSessionTimerEl.textContent = "00:00";
-  autoCaptchaImage.removeAttribute("src");
+  showAutoCaptchaPreview();
 
   // The full 25 minutes ran. Record the completed session
   // server-side, then refresh the withdraw progress.
@@ -1461,6 +1481,14 @@ autoStartButton.addEventListener("click", startAutoBot);
 autoStopButton.addEventListener("click", () => stopAutoBot("bot_stopped", { coins: autoSessionCoins }));
 
 submitButton.addEventListener("click", checkAnswer);
+
+// Theme toggle: fetch a fresh captcha rendered for the new theme
+// (new challenge = attempts/expiry reset, typed answer cleared).
+// Auto-bot picks the new theme up on its next cycle by itself.
+document.addEventListener("captcha-theme-change", () => {
+  if (challengeId && !busy) loadChallenge();
+  if (!autoBotRunning) showAutoCaptchaPreview();
+});
 newButton.addEventListener("click", loadChallenge);
 
 newButton.addEventListener("keydown", event => {
@@ -1696,6 +1724,7 @@ function startOnlineStrip() {
 initLanguagePicker();
 applyLanguage(currentLang);
 initMotion();
+showAutoCaptchaPreview();
 startOnlineStrip();
 startApp();
 </script>

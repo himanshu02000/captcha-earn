@@ -344,7 +344,7 @@ def make_captcha_text(length=5):
     )
 
 
-def make_captcha_svg(text):
+def make_captcha_svg(text, dark=False):
 
     width = 560
     height = 180
@@ -354,7 +354,7 @@ def make_captcha_svg(text):
         f'viewBox="0 0 {width} {height}" '
         f'width="{width}" height="{height}">',
         '<rect width="100%" height="100%" '
-        'rx="18" fill="#f7fafc"/>'
+        f'rx="18" fill="{"#101f38" if dark else "#f7fafc"}"/>'
     ]
 
     # Background noise
@@ -367,7 +367,7 @@ def make_captcha_svg(text):
 
         parts.append(
             f'<circle cx="{x}" cy="{y}" '
-            f'r="{r}" fill="#334155" '
+            f'r="{r}" fill="{"#7fb3f5" if dark else "#334155"}" '
             f'opacity="{opacity:.2f}"/>'
         )
 
@@ -383,12 +383,15 @@ def make_captcha_svg(text):
         parts.append(
             f'<line x1="{x1}" y1="{y1}" '
             f'x2="{x2}" y2="{y2}" '
-            f'stroke="#64748b" '
+            f'stroke="{"#5b7fa6" if dark else "#64748b"}" '
             f'stroke-width="{stroke_width}" '
             f'opacity="0.45"/>'
         )
 
     # CAPTCHA characters
+    dark_letter_colors = (
+        "#e6eef8", "#7fb3f5", "#f87171", "#4ade80", "#c084fc",
+    )
     start_x = 58
     spacing = 92
 
@@ -405,7 +408,7 @@ def make_captcha_svg(text):
             f'font-family="Arial, sans-serif" '
             f'font-size="{font_size}px" '
             f'font-weight="900" '
-            f'fill="#111827" '
+            f'fill="{secrets.choice(dark_letter_colors) if dark else "#111827"}" '
             f'transform="rotate({rotation} {x} {y}) '
             f'skewX({skew})">'
             f'{html.escape(char)}'
@@ -416,14 +419,14 @@ def make_captcha_svg(text):
     parts.append(
         '<path d="M10 40 C120 100, 190 5, '
         '290 55 S450 125, 550 35" '
-        'fill="none" stroke="#1f2937" '
+        f'fill="none" stroke="{"#9db1c9" if dark else "#1f2937"}" '
         'stroke-width="3" opacity="0.35"/>'
     )
 
     parts.append(
         '<path d="M5 145 C110 90, 190 165, '
         '310 120 S450 55, 555 135" '
-        'fill="none" stroke="#475569" '
+        f'fill="none" stroke="{"#7c90ab" if dark else "#475569"}" '
         'stroke-width="2" opacity="0.35"/>'
     )
 
@@ -454,6 +457,16 @@ CAPTCHA_LETTER_COLORS = (
     (90, 45, 120),
 )
 
+# Bright letters on dark navy (#101F38, matches dark-mode cards)
+CAPTCHA_LETTER_COLORS_DARK = (
+    (230, 238, 248),
+    (127, 179, 245),
+    (248, 113, 113),
+    (74, 222, 128),
+    (192, 132, 252),
+    (245, 197, 81),
+)
+
 
 def _captcha_font(size):
     from PIL import ImageFont
@@ -469,7 +482,7 @@ def _captcha_font(size):
         return ImageFont.load_default()
 
 
-def make_captcha_png(text):
+def make_captcha_png(text, dark=False):
     """Return PNG bytes for the captcha text, or None if Pillow
     is unavailable/fails (caller falls back to SVG)."""
     try:
@@ -479,15 +492,21 @@ def make_captcha_png(text):
 
     try:
         width, height = 560, 180
-        img = Image.new("RGB", (width, height), (245, 246, 248))
+        bg = (16, 31, 56) if dark else (245, 246, 248)
+        img = Image.new("RGB", (width, height), bg)
         draw = ImageDraw.Draw(img)
 
         # Noise dots
         for _ in range(1400):
-            shade = 150 + secrets.randbelow(60)
+            if dark:
+                shade = 60 + secrets.randbelow(70)
+                fill = (shade // 2, shade, shade + 40)
+            else:
+                shade = 150 + secrets.randbelow(60)
+                fill = (shade, shade, shade)
             draw.point(
                 (secrets.randbelow(width), secrets.randbelow(height)),
-                fill=(shade, shade, shade),
+                fill=fill,
             )
 
         # Distorted letters, one layer each so they can rotate
@@ -500,7 +519,10 @@ def make_captcha_png(text):
                 (10, 10),
                 char,
                 font=_captcha_font(size),
-                fill=secrets.choice(CAPTCHA_LETTER_COLORS) + (255,),
+                fill=secrets.choice(
+                    CAPTCHA_LETTER_COLORS_DARK if dark
+                    else CAPTCHA_LETTER_COLORS
+                ) + (255,),
             )
             layer = layer.rotate(
                 secrets.randbelow(41) - 20,
@@ -517,11 +539,16 @@ def make_captcha_png(text):
                 (secrets.randbelow(width), secrets.randbelow(height))
                 for _ in range(4)
             ]
-            shade = 120 + secrets.randbelow(70)
-            draw.line(points, fill=(shade, shade, shade), width=2)
+            if dark:
+                shade = 90 + secrets.randbelow(70)
+                line_fill = (shade // 2, shade, shade + 45)
+            else:
+                shade = 120 + secrets.randbelow(70)
+                line_fill = (shade, shade, shade)
+            draw.line(points, fill=line_fill, width=2)
 
         # Slight sine warp, like classic captchas
-        warped = Image.new("RGB", (width, height), (245, 246, 248))
+        warped = Image.new("RGB", (width, height), bg)
         src = img.load()
         dst = warped.load()
         for yy in range(height):
@@ -545,8 +572,8 @@ def make_captcha_png(text):
         return None
 
 
-def make_captcha_image_data_uri(text):
-    png = make_captcha_png(text)
+def make_captcha_image_data_uri(text, dark=False):
+    png = make_captcha_png(text, dark=dark)
     if not png:
         return None
     return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
@@ -900,6 +927,10 @@ def mini_app_challenge():
 
     captcha_text = make_captcha_text(5)
     challenge_id = secrets.token_urlsafe(24)
+    # Dark-mode clients ask for a dark captcha image; missing/
+    # anything else = light, so old cached frontends are unaffected.
+    body = request.get_json(silent=True) or {}
+    dark_captcha = body.get("theme") == "dark"
 
     with challenge_lock:
         # Drop expired challenges so the in-memory store
@@ -925,8 +956,10 @@ def mini_app_challenge():
         "challenge_id": challenge_id,
         # New frontend renders the PNG; captcha_svg stays for
         # older cached frontends until they refresh.
-        "captcha_image": make_captcha_image_data_uri(captcha_text),
-        "captcha_svg": make_captcha_svg(captcha_text),
+        "captcha_image": make_captcha_image_data_uri(
+            captcha_text, dark=dark_captcha
+        ),
+        "captcha_svg": make_captcha_svg(captcha_text, dark=dark_captcha),
         "instruction":
             "Enter the 5 characters shown in the CAPTCHA.",
         "balance": user.get("balance", 0) or 0
