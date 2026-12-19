@@ -14,9 +14,7 @@ import base64
 import io
 import math
 from datetime import date, datetime, timedelta, timezone
-from urllib.parse import parse_qsl, urlencode
-import urllib.request
-import urllib.error
+from urllib.parse import parse_qsl
 
 from flask import Flask, request, jsonify, send_from_directory
 from flask_cors import CORS
@@ -1692,23 +1690,8 @@ WITHDRAW_LATER_THRESHOLD = 1000
 WITHDRAW_PAYPAL_MINIMUM = 5000   # $1.00
 WITHDRAW_USDT_BSC_MINIMUM = 5000  # $1.00
 WITHDRAW_USDT_TRC20_MINIMUM = 50000  # $10.00
-WITHDRAW_FAUCETPAY_MINIMUM = 500    # $0.10, instant micro-payout
 
-# FaucetPay instant USDT (Dec 19, 2026). API key comes ONLY from
-# the Render environment (FAUCETPAY_API_KEY), never from code/chat.
-# Without it the endpoint returns 503 and nothing else changes.
-FAUCETPAY_API_BASE = "https://faucetpay.io/api/v1"
-# FaucetPay counts EVERY coin in 1/10^8 units (satoshi-style),
-# including USDT even though the chain uses 6 decimals. So
-# $0.10 = 10,000,000 units; 500 coins = $0.10 at 5,000 coins/$1.
-# Verify with one tiny test payout to the owner's own FaucetPay
-# account before announcing this to users.
-FAUCETPAY_USDT_UNITS_PER_USDT = 100_000_000
-FAUCETPAY_DAILY_LIMIT = 3  # instant withdrawals per user per IST day
-faucetpay_inflight_lock = threading.Lock()
-faucetpay_inflight_users = set()
-
-PAYOUT_METHODS = ("UPI", "PayPal", "USDT", "FaucetPay")
+PAYOUT_METHODS = ("UPI", "PayPal", "USDT")
 USDT_NETWORKS = ("BSC", "TRC20")
 
 
@@ -1778,9 +1761,6 @@ def payout_minimum(method, network, telegram_id):
     if method == "PayPal":
         return WITHDRAW_PAYPAL_MINIMUM
 
-    if method == "FaucetPay":
-        return WITHDRAW_FAUCETPAY_MINIMUM
-
     if method == "USDT":
         if network == "TRC20":
             return WITHDRAW_USDT_TRC20_MINIMUM
@@ -1802,12 +1782,6 @@ def payout_minimum_message(method, network, telegram_id):
         if network == "TRC20":
             return "USDT (Tron) withdrawals need at least 50,000 coins ($10.00)."
         return "USDT (BSC) withdrawals need at least 5,000 coins ($1.00)."
-
-    if method == "FaucetPay":
-        return (
-            "USDT Instant (FaucetPay) withdrawals need at least "
-            "500 coins ($0.10)."
-        )
 
     threshold = withdrawal_threshold(telegram_id)
     if threshold <= WITHDRAW_FAST_TRACK_THRESHOLD:
@@ -1860,18 +1834,7 @@ def validate_payout_details(method, details, network):
             return None
         return "Choose a network: BSC or Tron."
 
-    if method == "FaucetPay":
-        # FaucetPay email or username, no spaces.
-        if (
-            len(details) < 3
-            or len(details) > 254
-            or any(character.isspace() for character in details)
-            or not re.match(r"^[A-Za-z0-9._%+\-@]+$", details)
-        ):
-            return "Enter your FaucetPay email or username."
-        return None
-
-    return "Choose a payout method: UPI, PayPal, USDT or USDT Instant."
+    return "Choose a payout method: UPI, PayPal or USDT."
 
 
 # =========================================================
@@ -2110,286 +2073,6 @@ def request_withdrawal():
             "error": "Withdrawal failed. Please try again."
         }), 500
 
-
-# =========================================================
-# FAUCETPAY INSTANT USDT WITHDRAWAL API
-# =========================================================
-
-class FaucetPayError(Exception):
-    """FaucetPay answered with an error status (definite failure)."""
-
-    def __init__(self, status, message):
-        super().__init__(message)
-        self.status = status
-        self.message = message
-
-
-def faucetpay_api(path, fields):
-    """POST form-encoded to FaucetPay v1; return parsed JSON dict.
-
-    Raises FaucetPayError when FaucetPay itself reports an error
-    status. Transport problems (timeout/DNS) raise urllib errors,
-    which callers treat as "unknown outcome" for /send.
-    """
-    payload = dict(fields)
-    payload["api_key"] = os.environ.get("FAUCETPAY_API_KEY", "")
-    data = urlencode(payload).encode("utf-8")
-    req = urllib.request.Request(
-        FAUCETPAY_API_BASE + path,
-        data=data,
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        # FaucetPay still returns its JSON envelope on HTTP errors.
-        try:
-            body = json.loads(exc.read().decode("utf-8", "replace"))
-        except Exception:
-            raise FaucetPayError(exc.code, "FaucetPay request failed.")
-    if not isinstance(body, dict):
-        raise FaucetPayError(0, "Unexpected FaucetPay response.")
-    if int(body.get("status", 0) or 0) != 200:
-        raise FaucetPayError(
-            int(body.get("status", 0) or 0),
-            str(body.get("message", "FaucetPay request failed.")),
-        )
-    return body
-
-
-def faucetpay_refund(withdrawal_id, telegram_id, coins):
-    """Refund a failed instant withdrawal and mark it failed.
-
-    Prefers the atomic refund_withdrawal RPC (faucetpay.sql); falls
-    back to crediting the balance + status update directly.
-    Returns True when the coins are back.
-    """
-    try:
-        result = supabase.rpc(
-            "refund_withdrawal",
-            {"p_withdrawal_id": withdrawal_id},
-        ).execute()
-        data = result.data
-        if data is True or (isinstance(data, list) and data and data[0] is True):
-            return True
-    except Exception as exc:
-        print("FAUCETPAY REFUND RPC ERROR:", repr(exc), flush=True)
-    try:
-        credited = add_coins(telegram_id, coins)
-        (
-            supabase.table("withdrawals")
-            .update({"status": "failed"})
-            .eq("id", withdrawal_id)
-            .execute()
-        )
-        return credited is not None
-    except Exception as exc:
-        print("FAUCETPAY REFUND ERROR:", repr(exc), flush=True)
-        return False
-
-
-@app.route("/api/withdraw/faucetpay", methods=["POST"])
-def request_faucetpay_withdrawal():
-    user_data, telegram_id = authenticated_user()
-    if not user_data:
-        return jsonify({
-            "ok": False,
-            "error": "Telegram authentication failed. Reopen the app from Telegram."
-        }), 401
-
-    if not os.environ.get("FAUCETPAY_API_KEY"):
-        return jsonify({
-            "ok": False,
-            "error": "Instant withdrawal is not enabled yet. Please use another method for now."
-        }), 503
-
-    body = request.get_json(silent=True) or {}
-    raw_coins = body.get("coins")
-    raw_details = body.get("payout_details")
-    if not isinstance(raw_details, str):
-        return jsonify({"ok": False, "error": "Enter your FaucetPay email or username."}), 400
-    details = raw_details.strip()
-
-    if isinstance(raw_coins, bool):
-        return jsonify({"ok": False, "error": "Enter a valid coin amount."}), 400
-    try:
-        coins = int(raw_coins)
-    except (TypeError, ValueError, OverflowError):
-        return jsonify({"ok": False, "error": "Enter a valid whole number of coins."}), 400
-    if isinstance(raw_coins, float) and not raw_coins.is_integer():
-        return jsonify({"ok": False, "error": "Enter a whole number of coins."}), 400
-    if isinstance(raw_coins, str) and str(coins) != raw_coins.strip():
-        return jsonify({"ok": False, "error": "Enter a valid whole number of coins."}), 400
-    if coins <= 0 or coins > 1000000000:
-        return jsonify({"ok": False, "error": "Invalid withdrawal amount."}), 400
-    if coins % 50 != 0:
-        return jsonify({"ok": False, "error": "The amount must be a multiple of 50 coins."}), 400
-
-    details_error = validate_payout_details("FaucetPay", details, None)
-    if details_error is not None:
-        return jsonify({"ok": False, "error": details_error}), 400
-    if coins < WITHDRAW_FAUCETPAY_MINIMUM:
-        return jsonify({
-            "ok": False,
-            "error": payout_minimum_message("FaucetPay", None, telegram_id),
-        }), 400
-
-    # Anti-abuse: max instant withdrawals per IST day (paid/pending).
-    try:
-        ist = timezone(timedelta(hours=5, minutes=30))
-        day_start = datetime.now(ist).replace(
-            hour=0, minute=0, second=0, microsecond=0
-        ).isoformat()
-        rows = (
-            supabase.table("withdrawals")
-            .select("id")
-            .eq("telegram_id", telegram_id)
-            .eq("payout_method", "FaucetPay")
-            .in_("status", ["pending", "paid"])
-            .gte("created_at", day_start)
-            .execute()
-        ).data or []
-        if len(rows) >= FAUCETPAY_DAILY_LIMIT:
-            return jsonify({
-                "ok": False,
-                "error": "Daily instant withdrawal limit reached. Please try again tomorrow."
-            }), 429
-    except Exception as exc:
-        print("FAUCETPAY DAILY CAP ERROR:", repr(exc), flush=True)
-        return jsonify({"ok": False, "error": "Withdrawal failed. Please try again."}), 500
-
-    # One in-flight instant withdrawal per user (double-submit guard).
-    with faucetpay_inflight_lock:
-        if telegram_id in faucetpay_inflight_users:
-            return jsonify({
-                "ok": False,
-                "error": "Your instant withdrawal is already processing. Please wait."
-            }), 409
-        faucetpay_inflight_users.add(telegram_id)
-
-    try:
-        # Recipient must be a registered FaucetPay user.
-        try:
-            faucetpay_api("/checkaddress", {
-                "address": details,
-                "currency": "USDT",
-            })
-        except FaucetPayError:
-            return jsonify({
-                "ok": False,
-                "error": "This email/username is not a FaucetPay account. Create a free FaucetPay account with this email first, then withdraw."
-            }), 400
-        except Exception as exc:
-            print("FAUCETPAY CHECKADDRESS ERROR:", repr(exc), flush=True)
-            return jsonify({"ok": False, "error": "Instant withdrawal is temporarily unavailable. Please try again."}), 502
-
-        # Deduct coins + insert pending row atomically (existing RPC).
-        try:
-            result = supabase.rpc(
-                "create_withdrawal",
-                {
-                    "p_telegram_id": telegram_id,
-                    "p_coins": coins,
-                    "p_payout_details": details,
-                    "p_payout_method": "FaucetPay",
-                    "p_network": None,
-                },
-            ).execute()
-            withdrawal_id = result.data
-            if isinstance(withdrawal_id, list) and withdrawal_id:
-                withdrawal_id = withdrawal_id[0]
-        except Exception as exc:
-            print("FAUCETPAY CREATE WITHDRAWAL ERROR:", repr(exc), flush=True)
-            error_text = str(exc)
-            if "Insufficient balance" in error_text:
-                return jsonify({"ok": False, "error": "You don't have enough coins for this withdrawal."}), 400
-            if "Minimum withdrawal is" in error_text:
-                return jsonify({"ok": False, "error": payout_minimum_message("FaucetPay", None, telegram_id)}), 400
-            return jsonify({"ok": False, "error": "Withdrawal failed. Please try again."}), 500
-
-        amount_units = coins * FAUCETPAY_USDT_UNITS_PER_USDT // 5000
-        client_ip = (
-            request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-            or request.remote_addr
-            or ""
-        )
-        try:
-            sent = faucetpay_api("/send", {
-                "amount": amount_units,
-                "to": details,
-                "currency": "USDT",
-                "ip_address": client_ip,
-                "referral": "captcha-earn-withdrawal-%s" % withdrawal_id,
-            })
-        except FaucetPayError as exc:
-            # Definite failure: refund every coin, mark failed.
-            refunded = faucetpay_refund(withdrawal_id, telegram_id, coins)
-            print("FAUCETPAY SEND FAILED:", exc.status, exc.message,
-                  "refunded:", refunded, flush=True)
-            if exc.status == 402:
-                message = "Instant payout balance is low right now. Your coins were refunded — please try later or use another method."
-            elif exc.status in (450, 459):
-                message = "Instant withdrawal limit reached for now. Your coins were refunded — please try again later."
-            else:
-                message = "Instant withdrawal failed and your coins were refunded. Please check your FaucetPay email/username and try again."
-            return jsonify({"ok": False, "error": message, "refunded": refunded}), 502
-        except Exception as exc:
-            # Transport error: payout may or may not have happened.
-            # Keep the row pending for manual reconciliation; do NOT
-            # refund (that could double-pay).
-            print("FAUCETPAY SEND UNKNOWN OUTCOME:", repr(exc),
-                  "withdrawal:", withdrawal_id, flush=True)
-            return jsonify({
-                "ok": True,
-                "message": "Your instant withdrawal is processing. It will appear in your FaucetPay account shortly.",
-                "withdrawal_id": withdrawal_id,
-                "coins": coins,
-                "amount_usd": coins / 5000,
-                "payout_method": "FaucetPay",
-                "status": "pending",
-            }), 202
-
-        payout_id = sent.get("payout_id")
-        try:
-            (
-                supabase.table("withdrawals")
-                .update({
-                    "status": "paid",
-                    "paid_at": datetime.now(timezone.utc).isoformat(),
-                    "faucetpay_payout_id": str(payout_id) if payout_id else None,
-                })
-                .eq("id", withdrawal_id)
-                .execute()
-            )
-        except Exception as exc:
-            # Paid on FaucetPay; row update is bookkeeping. Retry
-            # without the optional payout-id column.
-            print("FAUCETPAY MARK PAID ERROR:", repr(exc), flush=True)
-            try:
-                (
-                    supabase.table("withdrawals")
-                    .update({"status": "paid"})
-                    .eq("id", withdrawal_id)
-                    .execute()
-                )
-            except Exception as exc2:
-                print("FAUCETPAY MARK PAID RETRY ERROR:", repr(exc2), flush=True)
-
-        return jsonify({
-            "ok": True,
-            "message": "Instant withdrawal sent to your FaucetPay account!",
-            "withdrawal_id": withdrawal_id,
-            "payout_id": payout_id,
-            "coins": coins,
-            "amount_usd": coins / 5000,
-            "payout_method": "FaucetPay",
-            "status": "paid",
-        }), 200
-    finally:
-        with faucetpay_inflight_lock:
-            faucetpay_inflight_users.discard(telegram_id)
 
 
 # =========================================================
